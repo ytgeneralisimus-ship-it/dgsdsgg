@@ -1,35 +1,73 @@
--- Lost Front Mobile Rage / Wallbang Probe (Luau)
+-- Lost Front Mobile Hub v5 (Max UI + Animations + Images + Silent Modes + Logger + Tools)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 local CoreGui = game:GetService("CoreGui")
+local TweenService = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
 
 local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
--- Конфиг сборки (параметры под Lost Front не подтверждены рантайм-замером)
+-- Конфиг сборки (игровые ремоуты и значение строки LastTeleport требуют проверки в рантайме Lost Front)
 local Config = {
-	SilentEnabled = true,
-	WallbangRage = true,      -- Максимальный FOV/дистанция без WallCheck
-	RemoteSnap = true,        -- Подмена Vector3/CFrame в FireServer/InvokeServer при выстреле
-	LogRemotes = true,        -- Вывод ремоутов в консоль для проверки хит/стрельба логики
-	RemoteFilter = "",        -- Фильтр подстроки имени ремоута (пусто = все)
-	TeamCheck = true,
-	SkeletonEnabled = true,
-	MaxDist = 5000,
-	FovRadius = 5000,
+	-- Картинки и анимации (подставь свои "rbxassetid://ID" при наличии)
+	BannerImageId = "",
+	OrbImageId = "",
+	TabIconId = "",
+	AnimDuration = 0.22,
+	PulseAccent = true,
+
+	-- Aimbot
+	AimbotEnabled = true,
+	AimHoldActive = false,
+	AimMode = "Smooth", -- "Lock" | "Smooth"
+	Smoothing = 0.35,
+	AimFov = 180,
+	ShowFov = true,
 	AimPart = "Head",
-	SkeletonColor = Color3.fromRGB(255, 65, 65),
+
+	-- Silent Aim Modes: "Legit" | "Smart" | "Rage" | "WallbangProbe"
+	SilentEnabled = true,
+	SilentMode = "Rage",
+	LegitFov = 150,
+	SmartFov = 280,
+	RageFov = 2500,
+	ProbeFov = 5000,
+	MaxDist = 5000,
+	SilentHitChance = 95,
+	RaycastHook = true,
+	RemoteSnap = false,
+	AmmoProbeHook = false,
+
+	-- Visuals (Skeleton, Box, Name, Distance, Health)
+	SkeletonEnabled = true,
+	BoxEnabled = true,
+	EspEnabled = true,
+	TeamCheck = true,
+	SkeletonColor = Color3.fromRGB(0, 255, 140),
+	BoxColor = Color3.fromRGB(255, 85, 85),
+	RageColor = Color3.fromRGB(255, 65, 65),
+
+	-- Remote Logger & Inspector
+	LogRemotes = false,
+	LogFilter = "",
+	MaxLogs = 200,
+
+	-- Заготовка параметров телепорта из блокнота (требует подтверждения формата)
+	TeleportRawNote = "10563114921 36a4731451ca414d9061f549faac6705 1404.4509863139974",
+	FallbackPlaceId = 10563114921,
 }
 
 local State = {
 	Running = true,
-	SilentTarget = nil,
-	Visuals = {},
 	Connections = {},
-	ScreenGui = nil,
+	Visuals = {},
 	FovCircle = nil,
+	ScreenGui = nil,
+	SilentTarget = nil,
 	LoggedCount = 0,
+	ActiveTab = "Combat",
 }
 
 local R15_BONES = {
@@ -59,14 +97,20 @@ end
 if HasDrawing then
 	local c = NewDraw("Circle")
 	if c then
-		c.Thickness = 1.5
+		c.Thickness = 1.6
 		c.NumSides = 64
 		c.Filled = false
-		c.Color = Color3.fromRGB(255, 65, 65)
+		c.Color = Config.RageColor
 		c.Transparency = 0.75
 		c.Visible = false
 		State.FovCircle = c
 	end
+end
+
+local function GetCenter()
+	Camera = Workspace.CurrentCamera
+	if not Camera then return Vector2.new(0, 0) end
+	return Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
 end
 
 local function TeamMarker(inst)
@@ -91,47 +135,73 @@ local function IsTeammate(plr)
 	return a ~= nil and a == b
 end
 
-local function GetTargetPart(char)
-	if not char or not char.Parent then return nil, nil end
+local function GetCharParts(char)
+	if not char or not char.Parent then return nil, nil, nil end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local root = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
 	local part = char:FindFirstChild(Config.AimPart) or char:FindFirstChild("Head") or root
 	if not hum or hum.Health <= 0 or not root or not part or not part:IsA("BasePart") then
-		return nil, nil
+		return nil, nil, nil
 	end
-	return root, part
+	return hum, root, part
 end
 
-local function GetScreenCenter()
+local function IsVisible(part, targetChar)
 	Camera = Workspace.CurrentCamera
-	if not Camera then return Vector2.new(0, 0) end
-	return Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+	if not Camera or not part then return false end
+	local origin = Camera.CFrame.Position
+	local dir = part.Position - origin
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = { Camera }
+	if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+	params.FilterDescendantsInstances = ignore
+	params.IgnoreWater = true
+
+	local hit = Workspace:Raycast(origin, dir, params)
+	if not hit then return true end
+	return hit.Instance and hit.Instance:IsDescendantOf(targetChar)
 end
 
--- В режиме WallbangRage берём цель сквозь карту в большом радиусе и дистанции
-local function FindRageTarget()
+local function GetModeRules()
+	if Config.SilentMode == "Legit" then
+		return Config.LegitFov, 900, true, math.clamp(Config.SilentHitChance, 1, 100), false
+	elseif Config.SilentMode == "Smart" then
+		return Config.SmartFov, 2200, false, 100, true
+	elseif Config.SilentMode == "WallbangProbe" then
+		return Config.ProbeFov, Config.MaxDist, false, 100, false
+	else
+		return Config.RageFov, Config.MaxDist, false, 100, false
+	end
+end
+
+local function PickTarget(customFov, customMaxDist, requireWall, smartBias)
 	Camera = Workspace.CurrentCamera
 	if not Camera then return nil end
-	local center = GetScreenCenter()
-	local maxDist = Config.WallbangRage and Config.MaxDist or 1200
-	local maxFov = Config.WallbangRage and Config.FovRadius or 180
-
+	local center = GetCenter()
+	local fov = customFov or Config.AimFov
+	local maxDist = customMaxDist or Config.MaxDist
 	local bestPart = nil
-	local bestMetric = math.huge
+	local bestScore = math.huge
 
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer and not IsTeammate(plr) then
-			local root, part = GetTargetPart(plr.Character)
-			if root and part then
+			local hum, root, part = GetCharParts(plr.Character)
+			if hum and root and part then
 				local dist3D = (root.Position - Camera.CFrame.Position).Magnitude
 				if dist3D <= maxDist then
 					local sp = Camera:WorldToViewportPoint(part.Position)
 					local screenDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-					-- Если цель за спиной при WallbangRage, всё равно учитываем по дистанции/экрану
-					local metric = (sp.Z > 0) and (screenDist + dist3D * 0.05) or (10000 + dist3D)
-					if screenDist <= maxFov and metric < bestMetric then
-						bestMetric = metric
-						bestPart = part
+					local visible = IsVisible(part, plr.Character)
+					if (not requireWall or visible) and screenDist <= fov then
+						local score = (sp.Z > 0 and screenDist or (9000 + screenDist)) + (dist3D * 0.04)
+						if smartBias and not visible then
+							score += 450
+						end
+						if score < bestScore then
+							bestScore = score
+							bestPart = part
+						end
 					end
 				end
 			end
@@ -141,18 +211,26 @@ local function FindRageTarget()
 	return bestPart
 end
 
+local function ShouldApplySilent()
+	if not State.Running or not Config.SilentEnabled then return false end
+	if not State.SilentTarget or not State.SilentTarget.Parent then return false end
+	local _, _, _, chance = GetModeRules()
+	if chance >= 100 then return true end
+	return math.random(1, 100) <= chance
+end
+
 local function ShouldLog(inst)
-	if not Config.LogRemotes or not inst then return false end
-	if Config.RemoteFilter == "" then return true end
-	local q = string.lower(Config.RemoteFilter)
+	if not Config.LogRemotes or not inst or State.LoggedCount >= Config.MaxLogs then return false end
+	if Config.LogFilter == "" then return true end
+	local q = string.lower(Config.LogFilter)
 	return string.find(string.lower(inst.Name), q, 1, true) ~= nil
 		or string.find(string.lower(inst:GetFullName()), q, 1, true) ~= nil
 end
 
-local function FormatArgSummary(...)
+local function FormatArgs(...)
 	local out = {}
-	local count = select("#", ...)
-	for i = 1, math.min(count, 5) do
+	local n = select("#", ...)
+	for i = 1, math.min(n, 6) do
 		local v = select(i, ...)
 		local t = typeof(v)
 		if t == "Vector3" then
@@ -160,18 +238,16 @@ local function FormatArgSummary(...)
 		elseif t == "CFrame" then
 			table.insert(out, string.format("CF(%.1f,%.1f,%.1f)", v.Position.X, v.Position.Y, v.Position.Z))
 		elseif t == "Instance" then
-			table.insert(out, v.Name .. ":" .. v.ClassName)
+			table.insert(out, v.Name .. "[" .. v.ClassName .. "]")
 		else
-			table.insert(out, tostring(v) .. "(" .. t .. ")")
+			table.insert(out, tostring(v) .. ":" .. t)
 		end
 	end
-	if count > 5 then
-		table.insert(out, "+" .. tostring(count - 5))
-	end
+	if n > 6 then table.insert(out, "...+" .. tostring(n - 6)) end
 	return table.concat(out, ", ")
 end
 
-local function SnapArgsToPos(targetPos, ...)
+local function SnapArgs(targetPos, ...)
 	local args = { ... }
 	for i, v in ipairs(args) do
 		if typeof(v) == "Vector3" then
@@ -192,10 +268,10 @@ if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "functi
 				if (method == "FireServer" or method == "InvokeServer") and ShouldLog(self) then
 					State.LoggedCount += 1
 					print(string.format("[LF-LOG #%d | %s] %s -> %s",
-						State.LoggedCount, method, self:GetFullName(), FormatArgSummary(...)))
+						State.LoggedCount, method, self:GetFullName(), FormatArgs(...)))
 				end
 
-				if Config.SilentEnabled and State.SilentTarget and State.SilentTarget.Parent then
+				if Config.RaycastHook and ShouldApplySilent() then
 					local tPos = State.SilentTarget.Position
 					if self == Workspace and (method == "Raycast" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRay") then
 						local args = { ... }
@@ -208,10 +284,23 @@ if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "functi
 							return OldNamecall(self, table.unpack(args))
 						end
 					elseif Config.RemoteSnap and (method == "FireServer" or method == "InvokeServer") then
-						local lowerName = string.lower(self.Name)
-						if string.find(lowerName, "fire") or string.find(lowerName, "shoot") or string.find(lowerName, "hit") or string.find(lowerName, "bullet") or string.find(lowerName, "damage") then
-							return OldNamecall(self, SnapArgsToPos(tPos, ...))
+						local lower = string.lower(self.Name)
+						if string.find(lower, "fire") or string.find(lower, "shoot") or string.find(lower, "hit") or string.find(lower, "bullet") or string.find(lower, "damage") then
+							return OldNamecall(self, SnapArgs(tPos, ...))
 						end
+					end
+				end
+
+				if Config.AmmoProbeHook and (method == "FireServer" or method == "InvokeServer") then
+					local lower = string.lower(self.Name)
+					if string.find(lower, "ammo") or string.find(lower, "reload") or string.find(lower, "mag") then
+						local args = { ... }
+						for i, v in ipairs(args) do
+							if type(v) == "number" and v > 0 and v <= 300 then
+								args[i] = 999
+							end
+						end
+						return OldNamecall(self, table.unpack(args))
 					end
 				end
 			end
@@ -221,9 +310,9 @@ if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "functi
 	if ok then OldNamecall = prev end
 end
 
-local function EnsureSkeleton(plr)
+local function EnsureVisual(plr)
 	if not HasDrawing or State.Visuals[plr] then return end
-	local lines = {}
+	local bones = {}
 	for i = 1, #R15_BONES do
 		local l = NewDraw("Line")
 		if l then
@@ -231,196 +320,386 @@ local function EnsureSkeleton(plr)
 			l.Color = Config.SkeletonColor
 			l.Visible = false
 		end
-		lines[i] = l
+		bones[i] = l
 	end
-	State.Visuals[plr] = lines
+	local box = NewDraw("Square")
+	if box then
+		box.Thickness = 1.4
+		box.Filled = false
+		box.Color = Config.BoxColor
+		box.Visible = false
+	end
+	local tag = NewDraw("Text")
+	if tag then
+		tag.Size = 13
+		tag.Center = true
+		tag.Outline = true
+		tag.Color = Color3.fromRGB(255, 255, 255)
+		tag.Visible = false
+	end
+	State.Visuals[plr] = { Bones = bones, Box = box, Tag = tag }
 end
 
-local function ClearSkeleton(plr)
-	local lines = State.Visuals[plr]
-	if not lines then return end
-	for _, l in ipairs(lines) do
-		if l then pcall(function() l:Remove() end) end
+local function HideVisual(entry)
+	if not entry then return end
+	if entry.Bones then
+		for _, l in ipairs(entry.Bones) do if l then l.Visible = false end end
 	end
+	if entry.Box then entry.Box.Visible = false end
+	if entry.Tag then entry.Tag.Visible = false end
+end
+
+local function DestroyVisual(plr)
+	local entry = State.Visuals[plr]
+	if not entry then return end
+	if entry.Bones then
+		for _, l in ipairs(entry.Bones) do if l then pcall(function() l:Remove() end) end end
+	end
+	if entry.Box then pcall(function() entry.Box:Remove() end) end
+	if entry.Tag then pcall(function() entry.Tag:Remove() end) end
 	State.Visuals[plr] = nil
 end
 
-local function DrawSkeleton(plr)
-	local lines = State.Visuals[plr]
-	if not lines then return end
+local function UpdateVisualForPlayer(plr)
+	if not HasDrawing then return end
+	if not State.Visuals[plr] then EnsureVisual(plr) end
+	local entry = State.Visuals[plr]
+	if not entry then return end
+
 	local char = plr.Character
 	Camera = Workspace.CurrentCamera
-	local root, part = GetTargetPart(char)
-	if not Config.SkeletonEnabled or not root or not part or not Camera or IsTeammate(plr) then
-		for _, l in ipairs(lines) do if l then l.Visible = false end end
+	local hum, root, head = GetCharParts(char)
+	if not hum or not root or not head or not Camera or IsTeammate(plr) then
+		HideVisual(entry)
 		return
 	end
 
 	local dist = (root.Position - Camera.CFrame.Position).Magnitude
 	if dist > Config.MaxDist then
-		for _, l in ipairs(lines) do if l then l.Visible = false end end
+		HideVisual(entry)
 		return
 	end
 
-	local pairsList = char:FindFirstChild("UpperTorso") and R15_BONES or R6_BONES
-	for i, l in ipairs(lines) do
-		if l then
-			local p = pairsList[i]
-			local a = p and char:FindFirstChild(p[1])
-			local b = p and char:FindFirstChild(p[2])
-			if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
-				local sa, va = Camera:WorldToViewportPoint(a.Position)
-				local sb, vb = Camera:WorldToViewportPoint(b.Position)
-				if (va or vb) and sa.Z > 0 and sb.Z > 0 then
-					l.From = Vector2.new(sa.X, sa.Y)
-					l.To = Vector2.new(sb.X, sb.Y)
-					l.Color = Config.SkeletonColor
-					l.Visible = true
+	if Config.SkeletonEnabled and entry.Bones then
+		local pairsList = char:FindFirstChild("UpperTorso") and R15_BONES or R6_BONES
+		for i, l in ipairs(entry.Bones) do
+			if l then
+				local p = pairsList[i]
+				local a = p and char:FindFirstChild(p[1])
+				local b = p and char:FindFirstChild(p[2])
+				if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+					local sa, va = Camera:WorldToViewportPoint(a.Position)
+					local sb, vb = Camera:WorldToViewportPoint(b.Position)
+					if (va or vb) and sa.Z > 0 and sb.Z > 0 then
+						l.From = Vector2.new(sa.X, sa.Y)
+						l.To = Vector2.new(sb.X, sb.Y)
+						l.Color = Config.SkeletonColor
+						l.Visible = true
+					else
+						l.Visible = false
+					end
 				else
 					l.Visible = false
 				end
-			else
-				l.Visible = false
 			end
 		end
+	elseif entry.Bones then
+		for _, l in ipairs(entry.Bones) do if l then l.Visible = false end end
+	end
+
+	local topWorld = head.Position + Vector3.new(0, 0.9, 0)
+	local botWorld = root.Position - Vector3.new(0, 3.0, 0)
+	local topSp, topVis = Camera:WorldToViewportPoint(topWorld)
+	local botSp, botVis = Camera:WorldToViewportPoint(botWorld)
+
+	if Config.BoxEnabled and entry.Box then
+		if (topVis or botVis) and topSp.Z > 0 and botSp.Z > 0 then
+			local h = math.max(math.abs(botSp.Y - topSp.Y), 8)
+			local w = h * 0.58
+			entry.Box.Position = Vector2.new(topSp.X - w * 0.5, topSp.Y)
+			entry.Box.Size = Vector2.new(w, h)
+			entry.Box.Color = Config.BoxColor
+			entry.Box.Visible = true
+		else
+			entry.Box.Visible = false
+		end
+	elseif entry.Box then
+		entry.Box.Visible = false
+	end
+
+	if Config.EspEnabled and entry.Tag then
+		if topVis and topSp.Z > 0 then
+			entry.Tag.Text = string.format("%s | %.0fm | %dHP", plr.Name, dist, math.floor(hum.Health))
+			entry.Tag.Position = Vector2.new(topSp.X, topSp.Y - 14)
+			entry.Tag.Visible = true
+		else
+			entry.Tag.Visible = false
+		end
+	elseif entry.Tag then
+		entry.Tag.Visible = false
 	end
 end
 
-local function BuildMobileUI()
+local function InspectGameStructure()
+	print("=== [Lost Front Inspector] ===")
+	for _, p in ipairs(Players:GetPlayers()) do
+		print(string.format("Player: %s | Team: %s | Char: %s",
+			p.Name, p.Team and p.Team.Name or "nil", p.Character and p.Character:GetFullName() or "nil"))
+	end
+	local remotes = 0
+	for _, d in ipairs(game:GetDescendants()) do
+		if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
+			remotes += 1
+			if remotes <= 40 then
+				print(string.format("Remote: [%s] %s", d.ClassName, d:GetFullName()))
+			end
+		end
+	end
+	print(string.format("=== [End Inspector | Remotes: %d] ===", remotes))
+end
+
+local function ProbeLocalAmmo()
+	local changed = 0
+	for _, root in ipairs({ LocalPlayer, LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
+		if root then
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj:IsA("IntValue") or obj:IsA("NumberValue") then
+					local n = string.lower(obj.Name)
+					if string.find(n, "ammo") or string.find(n, "mag") or string.find(n, "clip") then
+						pcall(function()
+							obj.Value = 999
+							changed += 1
+						end)
+					end
+				end
+			end
+		end
+	end
+	print(string.format("[Ammo Probe] Изменено локальных значений: %d", changed))
+end
+
+local function TriggerTeleportNoteCheck()
+	print("[Teleport Note] Строка из блокнота:", Config.TeleportRawNote)
+	local tokens = string.split(Config.TeleportRawNote, " ")
+	local placeId = tonumber(tokens[1]) or Config.FallbackPlaceId
+	local jobId = tokens[2]
+	if jobId and #jobId >= 16 then
+		pcall(function()
+			TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer)
+		end)
+	else
+		pcall(function()
+			TeleportService:Teleport(placeId, LocalPlayer)
+		end)
+	end
+end
+
+local function UnloadHub()
+	if not State.Running then return end
+	State.Running = false
+	for _, c in ipairs(State.Connections) do pcall(function() c:Disconnect() end) end
+	State.Connections = {}
+	if State.FovCircle then pcall(function() State.FovCircle:Remove() end) end
+	for plr in pairs(State.Visuals) do DestroyVisual(plr) end
+	if State.ScreenGui then pcall(function() State.ScreenGui:Destroy() end) end
+	print("[Lost Front Hub v5] Выгружен.")
+end
+
+local function PlayAnim(obj, props, dur)
+	if not obj then return end
+	local tw = TweenService:Create(obj, TweenInfo.new(dur or Config.AnimDuration, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props)
+	tw:Play()
+	return tw
+end
+
+local function BuildFullUI()
 	local parent = nil
 	pcall(function() if gethui then parent = gethui() end end)
 	if not parent then parent = CoreGui end
 
 	local gui = Instance.new("ScreenGui")
-	gui.Name = "LostFrontWallbangUI"
+	gui.Name = "LostFrontHubV5"
 	gui.ResetOnSpawn = false
 	gui.Parent = parent
 	State.ScreenGui = gui
 
-	local orb = Instance.new("TextButton")
-	orb.Size = UDim2.fromOffset(50, 50)
-	orb.Position = UDim2.fromOffset(16, 110)
-	orb.BackgroundColor3 = Color3.fromRGB(220, 55, 65)
-	orb.TextColor3 = Color3.new(1, 1, 1)
-	orb.Text = "LF"
-	orb.Font = Enum.Font.GothamBlack
-	orb.TextSize = 14
+	-- Перетаскиваемый кружок при сворачивании (с поддержкой картинки)
+	local orb = Instance.new("ImageButton")
+	orb.Name = "FloatingOrb"
+	orb.Size = UDim2.fromOffset(56, 56)
+	orb.Position = UDim2.fromOffset(18, 115)
+	orb.BackgroundColor3 = Color3.fromRGB(225, 60, 70)
+	orb.Image = Config.OrbImageId
+	orb.ScaleType = Enum.ScaleType.Crop
 	orb.Visible = false
 	orb.Active = true
 	orb.Draggable = true
 	orb.Parent = gui
 
-	local orbCorner = Instance.new("UICorner")
-	orbCorner.CornerRadius = UDim.new(1, 0)
-	orbCorner.Parent = orb
+	Instance.new("UICorner", orb).CornerRadius = UDim.new(1, 0)
+	local orbStroke = Instance.new("UIStroke", orb)
+	orbStroke.Thickness = 2
+	orbStroke.Color = Color3.new(1, 1, 1)
+	orbStroke.Transparency = 0.25
 
-	local panel = Instance.new("Frame")
-	panel.Size = UDim2.fromOffset(192, 198)
-	panel.Position = UDim2.fromOffset(16, 100)
-	panel.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
-	panel.BorderSizePixel = 0
-	panel.Active = true
-	panel.Draggable = true
-	panel.Parent = gui
+	local orbLbl = Instance.new("TextLabel", orb)
+	orbLbl.Size = UDim2.fromScale(1, 1)
+	orbLbl.BackgroundTransparency = 1
+	orbLbl.Text = "LF"
+	orbLbl.TextColor3 = Color3.new(1, 1, 1)
+	orbLbl.Font = Enum.Font.GothamBlack
+	orbLbl.TextSize = 14
+	orbLbl.Visible = (Config.OrbImageId == "")
 
-	local panelCorner = Instance.new("UICorner")
-	panelCorner.CornerRadius = UDim.new(0, 8)
-	panelCorner.Parent = panel
+	-- Кнопка быстрого удержания Aim Lock под большой палец
+	local quickAim = Instance.new("TextButton")
+	quickAim.Name = "QuickAimBtn"
+	quickAim.Size = UDim2.fromOffset(66, 66)
+	quickAim.Position = UDim2.new(1, -86, 0.56, 0)
+	quickAim.BackgroundColor3 = Color3.fromRGB(30, 34, 46)
+	quickAim.BackgroundTransparency = 0.15
+	quickAim.TextColor3 = Color3.new(1, 1, 1)
+	quickAim.Text = "AIM\nOFF"
+	quickAim.Font = Enum.Font.GothamBold
+	quickAim.TextSize = 12
+	quickAim.Parent = gui
 
-	local closeBtn = Instance.new("TextButton")
-	closeBtn.Size = UDim2.fromOffset(26, 26)
-	closeBtn.Position = UDim2.new(1, -28, 0, 2)
-	closeBtn.BackgroundColor3 = Color3.fromRGB(180, 45, 55)
+	Instance.new("UICorner", quickAim).CornerRadius = UDim.new(1, 0)
+	local qaStroke = Instance.new("UIStroke", quickAim)
+	qaStroke.Thickness = 1.5
+	qaStroke.Color = Color3.fromRGB(90, 105, 140)
+	qaStroke.Transparency = 0.35
+
+	-- Главное анимированное окно
+	local main = Instance.new("Frame")
+	main.Size = UDim2.fromOffset(238, 326)
+	main.Position = UDim2.fromOffset(18, 92)
+	main.BackgroundColor3 = Color3.fromRGB(15, 17, 23)
+	main.BorderSizePixel = 0
+	main.ClipsDescendants = true
+	main.Active = true
+	main.Draggable = true
+	main.Parent = gui
+
+	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 11)
+	local mainStroke = Instance.new("UIStroke", main)
+	mainStroke.Thickness = 1.5
+	mainStroke.Color = Color3.fromRGB(85, 95, 125)
+	mainStroke.Transparency = 0.3
+
+	-- Шапка с баннером/картинкой и градиентом
+	local header = Instance.new("ImageLabel", main)
+	header.Size = UDim2.new(1, 0, 0, 44)
+	header.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
+	header.Image = Config.BannerImageId
+	header.ScaleType = Enum.ScaleType.Crop
+	header.BorderSizePixel = 0
+
+	local grad = Instance.new("UIGradient", header)
+	grad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(235, 65, 75)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(36, 42, 60)),
+	})
+	grad.Rotation = 18
+
+	local title = Instance.new("TextLabel", header)
+	title.Size = UDim2.new(1, -40, 1, 0)
+	title.Position = UDim2.fromOffset(10, 0)
+	title.BackgroundTransparency = 1
+	title.Text = "LOST FRONT HUB v5"
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextColor3 = Color3.new(1, 1, 1)
+	title.Font = Enum.Font.GothamBlack
+	title.TextSize = 13
+
+	local closeBtn = Instance.new("TextButton", header)
+	closeBtn.Size = UDim2.fromOffset(28, 28)
+	closeBtn.Position = UDim2.new(1, -34, 0, 8)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
+	closeBtn.BackgroundTransparency = 0.2
 	closeBtn.TextColor3 = Color3.new(1, 1, 1)
 	closeBtn.Text = "×"
 	closeBtn.Font = Enum.Font.GothamBold
-	closeBtn.TextSize = 15
-	closeBtn.Parent = panel
+	closeBtn.TextSize = 16
+	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
 
-	closeBtn.MouseButton1Click:Connect(function()
-		panel.Visible = false
-		orb.Position = panel.Position
-		orb.Visible = true
-	end)
+	-- Панель вкладок
+	local tabBar = Instance.new("Frame", main)
+	tabBar.Size = UDim2.new(1, -12, 0, 26)
+	tabBar.Position = UDim2.fromOffset(6, 48)
+	tabBar.BackgroundTransparency = 1
 
-	orb.MouseButton1Click:Connect(function()
-		orb.Visible = false
-		panel.Visible = true
-	end)
+	local tabLayout = Instance.new("UIListLayout", tabBar)
+	tabLayout.FillDirection = Enum.FillDirection.Horizontal
+	tabLayout.Padding = UDim.new(0, 4)
 
-	local list = Instance.new("Frame")
-	list.Size = UDim2.new(1, -10, 1, -34)
-	list.Position = UDim2.fromOffset(5, 30)
-	list.BackgroundTransparency = 1
-	list.Parent = panel
+	local pages = {}
+	local tabButtons = {}
 
-	local layout = Instance.new("UIListLayout")
-	layout.Padding = UDim.new(0, 5)
-	layout.Parent = list
+	local function CreatePage(tabName)
+		local sf = Instance.new("ScrollingFrame", main)
+		sf.Name = tabName .. "Page"
+		sf.Size = UDim2.new(1, -12, 1, -82)
+		sf.Position = UDim2.fromOffset(6, 78)
+		sf.BackgroundTransparency = 1
+		sf.ScrollBarThickness = 3
+		sf.CanvasSize = UDim2.fromOffset(0, 340)
+		sf.Visible = (tabName == State.ActiveTab)
 
-	local function AddBtn(getText, fn)
-		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(1, 0, 0, 28)
-		b.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
+		local ll = Instance.new("UIListLayout", sf)
+		ll.Padding = UDim.new(0, 5)
+		pages[tabName] = sf
+		return sf
+	end
+
+	local function AddToggle(page, getText, isActiveFn, onClick)
+		local b = Instance.new("TextButton", page)
+		b.Size = UDim2.new(1, -4, 0, 30)
+		b.BackgroundColor3 = Color3.fromRGB(31, 35, 47)
 		b.TextColor3 = Color3.new(1, 1, 1)
 		b.Font = Enum.Font.GothamBold
 		b.TextSize = 11
 		b.Text = getText()
-		b.Parent = list
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
 
-		local c = Instance.new("UICorner")
-		c.CornerRadius = UDim.new(0, 5)
-		c.Parent = b
-
-		b.MouseButton1Click:Connect(function()
-			fn()
+		local function Refresh()
 			b.Text = getText()
+			local active = isActiveFn and isActiveFn() or false
+			PlayAnim(b, {
+				BackgroundColor3 = active and Color3.fromRGB(165, 42, 54) or Color3.fromRGB(31, 35, 47)
+			}, 0.14)
+		end
+
+		Refresh()
+		b.MouseButton1Click:Connect(function()
+			PlayAnim(b, { BackgroundColor3 = Color3.fromRGB(85, 95, 125) }, 0.06)
+			task.delay(0.06, function()
+				onClick()
+				Refresh()
+			end)
 		end)
+		return b
 	end
 
-	AddBtn(function() return "Wallbang Rage: " .. (Config.WallbangRage and "ON" or "OFF") end, function()
-		Config.WallbangRage = not Config.WallbangRage
-	end)
+	local combatPage = CreatePage("Combat")
+	local visualsPage = CreatePage("Visuals")
+	local loggerPage = CreatePage("Logger")
+	local extrasPage = CreatePage("Extras")
 
-	AddBtn(function() return "Remote Snap: " .. (Config.RemoteSnap and "ON" or "OFF") end, function()
-		Config.RemoteSnap = not Config.RemoteSnap
-	end)
-
-	AddBtn(function() return "Remote Logger: " .. (Config.LogRemotes and "ON" or "OFF") end, function()
-		Config.LogRemotes = not Config.LogRemotes
-	end)
-
-	AddBtn(function() return "TeamCheck: " .. (Config.TeamCheck and "ON" or "OFF") end, function()
-		Config.TeamCheck = not Config.TeamCheck
-	end)
-
-	AddBtn(function() return "Skeleton: " .. (Config.SkeletonEnabled and "ON" or "OFF") end, function()
-		Config.SkeletonEnabled = not Config.SkeletonEnabled
-	end)
-end
-
-BuildMobileUI()
-
-table.insert(State.Connections, Players.PlayerRemoving:Connect(ClearSkeleton))
-table.insert(State.Connections, RunService.RenderStepped:Connect(function()
-	if not State.Running then return end
-	Camera = Workspace.CurrentCamera
-	if not Camera then return end
-
-	local center = GetScreenCenter()
-	if State.FovCircle then
-		local r = Config.WallbangRage and Config.FovRadius or 180
-		State.FovCircle.Position = center
-		State.FovCircle.Radius = math.min(r, math.min(Camera.ViewportSize.X, Camera.ViewportSize.Y) * 0.49)
-		State.FovCircle.Visible = Config.SilentEnabled and not Config.WallbangRage
-	end
-
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= LocalPlayer then
-			if not State.Visuals[plr] then EnsureSkeleton(plr) end
-			DrawSkeleton(plr)
+	local function SwitchTab(name)
+		State.ActiveTab = name
+		for k, pg in pairs(pages) do
+			pg.Visible = (k == name)
+		end
+		for k, tb in pairs(tabButtons) do
+			PlayAnim(tb, {
+				BackgroundColor3 = (k == name) and Color3.fromRGB(215, 58, 70) or Color3.fromRGB(32, 36, 48)
+			}, 0.15)
 		end
 	end
 
-	State.SilentTarget = Config.SilentEnabled and FindRageTarget() or nil
-end))
+	for _, name in ipairs({ "Combat", "Visuals", "Logger", "Extras" }) do
+		local tb = Instance.new("TextButton", tabBar)
+		tb.Size = UDim2.new(0.25, -3, 1, 0)
+		tb.BackgroundColor3 = (name == State.ActiveTab) and Color3.fromRGB(215, 58, 70) or Color3.fromRGB(32, 36, 48)
+		tb.TextColor3
