@@ -1,375 +1,185 @@
-local HttpService = game:GetService("HttpService")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
 local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
 
-local function log(msg)
-	print("[AI Assistant] " .. tostring(msg))
-end
+-- 1. Принудительный вывод в консоль, чтобы понять, запустился ли скрипт
+print("=== AI SCRIPT STARTED ===")
+print("Executor:", (identifyexecutor and identifyexecutor()) or "Unknown")
 
-log("Инициализация...")
-
--- ==========================================
--- НАСТРОЙКИ ПРОВАЙДЕРОВ
--- ==========================================
-local PROVIDERS = {
-	{ name = "DeepSeek", style = "openai", url = "https://api.deepseek.com/v1/chat/completions", model = "deepseek-coder" },
-	{ name = "OpenAI", style = "openai", url = "https://api.openai.com/v1/chat/completions", model = "gpt-4o" },
-	{ name = "Gemini", style = "gemini", url = "https://generativelanguage.googleapis.com/v1beta/models/", model = "gemini-1.5-pro" }
-}
-local currentProviderIndex = 1
-
-local SYSTEM_PROMPT = [[
-You are an Elite Roblox Luau Exploit Developer. You are writing scripts for a PC executor.
-RULES:
-1. Use modern Luau. NEVER use wait(), use task.wait(). Use task.spawn().
-2. Analyze the provided GAME SCRIPTS and INTERCEPTED REMOTES.
-3. Return code ONLY inside ```lua ... ``` blocks.
-]]
-
--- ==========================================
--- БЕЗОПАСНЫЙ ПЕРЕХВАТЧИК
--- ==========================================
-local InterceptedRemotes = {}
-local isHooking = true
-
-local hookSuccess, hookErr = pcall(function()
-	local oldNamecall
-	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-		local method = getnamecallmethod()
-		if isHooking and (method == "FireServer" or method == "InvokeServer") then
-			local args = {...}
-			local argStr = ""
-			for i, v in pairs(args) do
-				argStr = argStr .. tostring(v) .. (i < #args and ", " or "")
-			end
-			if #InterceptedRemotes > 30 then table.remove(InterceptedRemotes, 1) end
-			table.insert(InterceptedRemotes, method .. " -> " .. self:GetFullName() .. " | Args: [" .. argStr .. "]")
-		end
-		return oldNamecall(self, ...)
-	end)
-end)
-
-if not hookSuccess then
-	log("Ошибка хука (возможно, экзекутор не поддерживает hookmetamethod): " .. tostring(hookErr))
-end
-
--- ==========================================
--- БЕЗОПАСНЫЙ СБОР КОНТЕКСТА
--- ==========================================
-local function getScriptSources()
-	local dump, total = "", 0
-	local maxChars = 10000
-	local count = 0
-	
-	-- Используем pcall, чтобы не крашнуться на защищенных объектах
-	pcall(function()
-		for _, inst in ipairs(game:GetDescendants()) do
-			if total >= maxChars then break end
-			
-			-- Каждые 50 объектов делаем паузу, чтобы игра не зависла
-			count = count + 1
-			if count % 50 == 0 then task.wait() end
-			
-			if (inst:IsA("LocalScript") or inst:IsA("Script")) and inst.Name ~= "AI_Assistant_UI" then
-				local src = nil
-				local ok, s = pcall(function() return inst.Source end)
-				if ok and s and #s > 0 then src = s end
-				
-				if not src and decompile then
-					local ok2, d = pcall(decompile, inst)
-					if ok2 and d then src = d end
-				end
-				
-				if src then
-					local header = "\n--- SCRIPT: " .. inst:GetFullName() .. " ---\n"
-					if total + #header + #src > maxChars then
-						src = string.sub(src, 1, maxChars - total - #header) .. "\n...[TRUNCATED]..."
-					end
-					dump = dump .. header .. src .. "\n"
-					total = total + #header + #src
-				end
-			end
-		end
-	end)
-	
-	return dump
-end
-
--- ==========================================
--- HTTP
--- ==========================================
-local function req(options)
-	if syn and syn.request then return syn.request(options) end
-	if http and http.request then return http.request(options) end
-	if request then return request(options) end
-	return HttpService:RequestAsync(options)
-end
-
-local function httpJson(url, headers, body)
-	local res = req({ Url = url, Method = "POST", Headers = headers, Body = HttpService:JSONEncode(body) })
-	local status = res.StatusCode or (res.Success and 200) or 500
-	if status >= 200 and status < 300 then
-		return HttpService:JSONDecode(res.Body)
-	else
-		error("API Error (" .. status .. "): " .. tostring(res.Body))
-	end
-end
-
--- ==========================================
--- UI (ЗАЩИЩЕННЫЙ ОТ ВЫЛЕТОВ)
--- ==========================================
+-- 2. Создаем UI в самом безопасном месте (PlayerGui)
+local PlayerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "AI_Assistant_UI"
+ScreenGui.Name = "AI_Test_UI"
 ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = PlayerGui
 
--- Безопасное определение родителя для UI
-local parentOk = pcall(function()
-	if gethui then
-		ScreenGui.Parent = gethui()
-	else
-		ScreenGui.Parent = game:GetService("CoreGui")
-	end
+-- 3. Маленькая кнопка
+local Btn = Instance.new("TextButton")
+Btn.Size = UDim2.new(0, 60, 0, 60)
+Btn.Position = UDim2.new(0, 20, 0.5, 0)
+Btn.BackgroundColor3 = Color3.fromRGB(130, 80, 255)
+Btn.Text = "AI"
+Btn.TextColor3 = Color3.new(1,1,1)
+Btn.Font = Enum.Font.GothamBold
+Btn.TextSize = 18
+Btn.Parent = ScreenGui
+Instance.new("UICorner", Btn).CornerRadius = UDim.new(0, 30)
+
+-- 4. Окно
+local Frame = Instance.new("Frame")
+Frame.Size = UDim2.new(0, 300, 0, 350)
+Frame.Position = UDim2.new(0.5, -150, 0.5, -175)
+Frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+Frame.Visible = false
+Frame.Parent = ScreenGui
+Instance.new("UICorner", Frame).CornerRadius = UDim.new(0, 10)
+
+-- 5. Кнопка закрытия
+local Close = Instance.new("TextButton")
+Close.Size = UDim2.new(0, 30, 0, 30)
+Close.Position = UDim2.new(1, -35, 0, 5)
+Close.BackgroundColor3 = Color3.fromRGB(255, 80, 80)
+Close.Text = "X"
+Close.TextColor3 = Color3.new(1,1,1)
+Close.Font = Enum.Font.GothamBold
+Close.Parent = Frame
+Instance.new("UICorner", Close).CornerRadius = UDim.new(0, 6)
+
+-- 6. Поле для ключа
+local KeyBox = Instance.new("TextBox")
+KeyBox.Size = UDim2.new(1, -20, 0, 35)
+KeyBox.Position = UDim2.new(0, 10, 0, 10)
+KeyBox.BackgroundColor3 = Color3.fromRGB(40, 40, 45)
+KeyBox.Text = ""
+KeyBox.PlaceholderText = "API Key (DeepSeek/OpenAI)"
+KeyBox.TextColor3 = Color3.new(1,1,1)
+KeyBox.Font = Enum.Font.Gotham
+KeyBox.TextSize = 12
+KeyBox.Parent = Frame
+Instance.new("UICorner", KeyBox).CornerRadius = UDim.new(0, 6)
+
+-- 7. Поле для промпта
+local Prompt = Instance.new("TextBox")
+Prompt.Size = UDim2.new(1, -20, 0, 80)
+Prompt.Position = UDim2.new(0, 10, 0, 55)
+Prompt.BackgroundColor3 = Color3.fromRGB(40, 40, 45)
+Prompt.Text = ""
+Prompt.PlaceholderText = "Что написать?"
+Prompt.TextColor3 = Color3.new(1,1,1)
+Prompt.Font = Enum.Font.Gotham
+Prompt.TextSize = 12
+Prompt.MultiLine = true
+Prompt.TextXAlignment = Enum.TextXAlignment.Left
+Prompt.TextYAlignment = Enum.TextYAlignment.Top
+Prompt.Parent = Frame
+Instance.new("UICorner", Prompt).CornerRadius = UDim.new(0, 6)
+
+-- 8. Кнопка отправки
+local Send = Instance.new("TextButton")
+Send.Size = UDim2.new(1, -20, 0, 35)
+Send.Position = UDim2.new(0, 10, 0, 145)
+Send.BackgroundColor3 = Color3.fromRGB(130, 80, 255)
+Send.Text = "Отправить"
+Send.TextColor3 = Color3.new(1,1,1)
+Send.Font = Enum.Font.GothamBold
+Send.Parent = Frame
+Instance.new("UICorner", Send).CornerRadius = UDim.new(0, 6)
+
+-- 9. Поле ответа
+local Output = Instance.new("TextBox")
+Output.Size = UDim2.new(1, -20, 1, -195)
+Output.Position = UDim2.new(0, 10, 0, 190)
+Output.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+Output.Text = "Ответ тут..."
+Output.TextColor3 = Color3.new(0.8, 0.8, 0.8)
+Output.Font = Enum.Font.Code
+Output.TextSize = 11
+Output.MultiLine = true
+Output.TextWrapped = true
+Output.TextEditable = false
+Output.TextXAlignment = Enum.TextXAlignment.Left
+Output.TextYAlignment = Enum.TextYAlignment.Top
+Output.Parent = Frame
+Instance.new("UICorner", Output).CornerRadius = UDim.new(0, 6)
+
+-- ЛОГИКА
+Btn.MouseButton1Click:Connect(function()
+	Frame.Visible = not Frame.Visible
+	print("Кнопка AI нажата!")
 end)
 
-if not parentOk then
-	ScreenGui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
-end
+Close.MouseButton1Click:Connect(function()
+	Frame.Visible = false
+end)
 
-local Colors = {
-	Bg = Color3.fromRGB(15, 15, 18),
-	Sidebar = Color3.fromRGB(22, 22, 28),
-	Accent = Color3.fromRGB(160, 90, 255),
-	Text = Color3.fromRGB(245, 245, 245),
-	Dim = Color3.fromRGB(130, 130, 140),
-	Field = Color3.fromRGB(32, 32, 40),
-	Green = Color3.fromRGB(60, 220, 120)
-}
-
-local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 650, 0, 480)
-Main.Position = UDim2.new(0.5, -325, 0.5, -240)
-Main.BackgroundColor3 = Colors.Bg
-Main.BorderSizePixel = 0
-Main.Active = true
-Main.Parent = ScreenGui
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
-local stroke = Instance.new("UIStroke", Main); stroke.Color = Color3.fromRGB(50, 50, 60); stroke.Thickness = 1.5
-
--- Drag
-local dragging, dragStart, startPos
-Main.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+-- Перетаскивание (Поддержка тача)
+local dragging, dragInput, dragStart, startPos
+Btn.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging = true
 		dragStart = input.Position
-		startPos = Main.Position
-		input.Changed:Connect(function()
-			if input.UserInputState == Enum.UserInputState.End then dragging = false end
-		end)
+		startPos = Btn.Position
 	end
 end)
 UserInputService.InputChanged:Connect(function(input)
-	if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 		local delta = input.Position - dragStart
-		Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		Btn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = false
 	end
 end)
 
-local Sidebar = Instance.new("Frame", Main)
-Sidebar.Size = UDim2.new(0, 150, 1, 0)
-Sidebar.BackgroundColor3 = Colors.Sidebar
-Instance.new("UICorner", Sidebar).CornerRadius = UDim.new(0, 12)
-
-local Content = Instance.new("Frame", Main)
-Content.Size = UDim2.new(1, -165, 1, -20)
-Content.Position = UDim2.new(0, 155, 0, 10)
-Content.BackgroundTransparency = 1
-
-local function createTab(name, yPos, frame)
-	local btn = Instance.new("TextButton", Sidebar)
-	btn.Size = UDim2.new(1, -20, 0, 35)
-	btn.Position = UDim2.new(0, 10, 0, yPos)
-	btn.BackgroundColor3 = Colors.Field
-	btn.BackgroundTransparency = 1
-	btn.Text = "  " .. name
-	btn.TextColor3 = Colors.Dim
-	btn.Font = Enum.Font.GothamMedium
-	btn.TextSize = 14
-	btn.TextXAlignment = Enum.TextXAlignment.Left
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-	btn.MouseButton1Click:Connect(function()
-		for _, c in ipairs(Sidebar:GetChildren()) do
-			if c:IsA("TextButton") then TweenService:Create(c, TweenInfo.new(0.2), {TextColor3 = Colors.Dim, BackgroundTransparency = 1}):Play() end
-		end
-		TweenService:Create(btn, TweenInfo.new(0.2), {TextColor3 = Colors.Text, BackgroundTransparency = 0}):Play()
-		for _, f in ipairs(Content:GetChildren()) do
-			if f:IsA("Frame") or f:IsA("ScrollingFrame") then f.Visible = (f == frame) end
-		end
-	end)
-	return btn
-end
-
-local TabAI = Instance.new("Frame", Content)
-TabAI.Size = UDim2.new(1, 0, 1, 0)
-TabAI.BackgroundTransparency = 1
-
-local TabConfig = Instance.new("Frame", Content)
-TabConfig.Size = UDim2.new(1, 0, 1, 0)
-TabConfig.BackgroundTransparency = 1
-TabConfig.Visible = false
-
-local BtnAI = createTab("AI Generator", 20, TabAI)
-local BtnConfig = createTab("Settings / API", 60, TabConfig)
-BtnAI.TextColor3 = Colors.Text
-BtnAI.BackgroundTransparency = 0
-
-local PromptBox = Instance.new("TextBox", TabAI)
-PromptBox.Size = UDim2.new(1, 0, 0, 85)
-PromptBox.BackgroundColor3 = Colors.Field
-PromptBox.TextColor3 = Colors.Text
-PromptBox.Font = Enum.Font.Code
-PromptBox.TextSize = 13
-PromptBox.MultiLine = true
-PromptBox.TextWrapped = true
-PromptBox.TextXAlignment = Enum.TextXAlignment.Left
-PromptBox.TextYAlignment = Enum.TextYAlignment.Top
-PromptBox.PlaceholderText = "Что нужно сделать? (ИИ прочитает скрипты и Remote'ы)"
-PromptBox.PlaceholderColor3 = Colors.Dim
-PromptBox.Text = ""
-Instance.new("UICorner", PromptBox).CornerRadius = UDim.new(0, 6)
-
-local SendBtn = Instance.new("TextButton", TabAI)
-SendBtn.Size = UDim2.new(0.5, -5, 0, 35)
-SendBtn.Position = UDim2.new(0, 0, 0, 95)
-SendBtn.BackgroundColor3 = Colors.Accent
-SendBtn.Text = "Сгенерировать"
-SendBtn.TextColor3 = Colors.Text
-SendBtn.Font = Enum.Font.GothamBold
-Instance.new("UICorner", SendBtn).CornerRadius = UDim.new(0, 6)
-
-local SaveBtn = Instance.new("TextButton", TabAI)
-SaveBtn.Size = UDim2.new(0.5, -5, 0, 35)
-SaveBtn.Position = UDim2.new(0.5, 5, 0, 95)
-SaveBtn.BackgroundColor3 = Colors.Green
-SaveBtn.Text = "Сохранить"
-SaveBtn.TextColor3 = Color3.new(0, 0, 0)
-SaveBtn.Font = Enum.Font.GothamBold
-Instance.new("UICorner", SaveBtn).CornerRadius = UDim.new(0, 6)
-
-local OutputBox = Instance.new("TextBox", TabAI)
-OutputBox.Size = UDim2.new(1, 0, 1, -145)
-OutputBox.Position = UDim2.new(0, 0, 0, 140)
-OutputBox.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
-OutputBox.TextColor3 = Colors.Text
-OutputBox.Font = Enum.Font.Code
-OutputBox.TextSize = 12
-OutputBox.MultiLine = true
-OutputBox.TextWrapped = true
-OutputBox.TextEditable = false
-OutputBox.TextXAlignment = Enum.TextXAlignment.Left
-OutputBox.TextYAlignment = Enum.TextYAlignment.Top
-OutputBox.Text = "-- Ожидание запроса..."
-Instance.new("UICorner", OutputBox).CornerRadius = UDim.new(0, 6)
-
-local ProvBtn = Instance.new("TextButton", TabConfig)
-ProvBtn.Size = UDim2.new(1, 0, 0, 35)
-ProvBtn.BackgroundColor3 = Colors.Field
-ProvBtn.Text = "Provider: " .. PROVIDERS[1].name
-ProvBtn.TextColor3 = Colors.Text
-ProvBtn.Font = Enum.Font.GothamMedium
-Instance.new("UICorner", ProvBtn).CornerRadius = UDim.new(0, 6)
-
-local KeyBox = Instance.new("TextBox", TabConfig)
-KeyBox.Size = UDim2.new(1, 0, 0, 35)
-KeyBox.Position = UDim2.new(0, 0, 0, 45)
-KeyBox.BackgroundColor3 = Colors.Field
-KeyBox.Text = ""
-KeyBox.TextColor3 = Colors.Text
-KeyBox.Font = Enum.Font.Gotham
-KeyBox.PlaceholderText = "API Key (sk-...)"
-Instance.new("UICorner", KeyBox).CornerRadius = UDim.new(0, 6)
-
--- ЛОГИКА
-ProvBtn.MouseButton1Click:Connect(function()
-	currentProviderIndex = currentProviderIndex % #PROVIDERS + 1
-	ProvBtn.Text = "Provider: " .. PROVIDERS[currentProviderIndex].name
-end)
-
-SendBtn.MouseButton1Click:Connect(function()
-	local prompt = PromptBox.Text
+-- ОТПРАВКА
+Send.MouseButton1Click:Connect(function()
 	local key = KeyBox.Text
-	if prompt == "" or key == "" then
-		OutputBox.Text = "ОШИБКА: Введи промпт и API ключ!"
+	local text = Prompt.Text
+	if key == "" or text == "" then
+		Output.Text = "Ошибка: Заполни все поля!"
 		return
 	end
+
+	Output.Text = "Думает..."
 	
-	local prov = PROVIDERS[currentProviderIndex]
-	OutputBox.Text = "Сканирую игру... (это может занять время)"
-	log("Начало сканирования игры...")
+	-- Определяем функцию запроса (для разных экзекуторов)
+	local requestFunc = syn and syn.request or http and http.request or http_request or request
 	
 	task.spawn(function()
-		local guiList = ""
-		local count = 0
-		for _, inst in ipairs(game:GetDescendants()) do
-			if count > 50 then break end
-			if inst:IsA("GuiObject") and not inst:FindFirstAncestor("AI_Assistant_UI") then
-				count = count + 1
-				guiList = guiList .. inst:GetFullName() .. "\n"
-			end
+		if not requestFunc and not HttpService then
+			Output.Text = "Твой экзекутор не поддерживает HTTP запросы!"
+			return
 		end
-		
-		log("GUI собраны. Начинаю чтение скриптов...")
-		local scripts = getScriptSources()
-		
-		log("Скрипты собраны. Отправка запроса...")
-		local fullPrompt = prompt .. "\n\n--- GUIS ---\n" .. guiList
-		if #InterceptedRemotes > 0 then
-			fullPrompt = fullPrompt .. "\n\n--- REMOTES ---\n" .. table.concat(InterceptedRemotes, "\n")
-		end
-		if scripts ~= "" then
-			fullPrompt = fullPrompt .. "\n\n--- SCRIPTS ---\n" .. scripts
-		end
-		
-		OutputBox.Text = "Отправка в " .. prov.name .. "..."
-		local headers = { ["Content-Type"] = "application/json" }
+
+		local body = HttpService:JSONEncode({
+			model = "deepseek-coder",
+			messages = { { role = "user", content = text } }
+		})
+		local headers = {
+			["Content-Type"] = "application/json",
+			["Authorization"] = "Bearer " .. key
+		}
 		
 		local ok, result = pcall(function()
-			if prov.style == "openai" then
-				headers["Authorization"] = "Bearer " .. key
-				local body = { model = prov.model, messages = { { role = "system", content = SYSTEM_PROMPT }, { role = "user", content = fullPrompt } } }
-				local data = httpJson(prov.url, headers, body)
-				return data.choices[1].message.content
-			elseif prov.style == "gemini" then
-				local url = prov.url .. prov.model .. ":generateContent?key=" .. key
-				local body = { systemInstruction = { parts = { { text = SYSTEM_PROMPT } } }, contents = { { role = "user", parts = { { text = fullPrompt } } } } }
-				local data = httpJson(url, headers, body)
-				return data.candidates[1].content.parts[1].text
+			if requestFunc then
+				local res = requestFunc({Url = "https://api.deepseek.com/v1/chat/completions", Method = "POST", Headers = headers, Body = body})
+				return HttpService:JSONDecode(res.Body).choices[1].message.content
+			else
+				local res = HttpService:RequestAsync({Url = "https://api.deepseek.com/v1/chat/completions", Method = "POST", Headers = headers, Body = body})
+				return HttpService:JSONDecode(res.Body).choices[1].message.content
 			end
-			return "Неподдерживаемый провайдер."
 		end)
-		
-		if ok then 
-			OutputBox.Text = tostring(result)
-			log("Ответ получен!")
-		else 
-			OutputBox.Text = "ОШИБКА:\n" .. tostring(result)
-			log("Ошибка API: " .. tostring(result))
+
+		if ok then
+			Output.Text = tostring(result)
+			print("Ответ получен!")
+		else
+			Output.Text = "Ошибка: " .. tostring(result)
+			print("Ошибка API: " .. tostring(result))
 		end
 	end)
 end)
 
-SaveBtn.MouseButton1Click:Connect(function()
-	local text = OutputBox.Text
-	if text == "" or text:find("Ожидание") then return end
-	local code = text:match("```lua\n(.-)```") or text:match("```\n(.-)```") or text
-	
-	if not writefile then return OutputBox.Text = "Экзекутор не поддерживает writefile!" end
-	if not isfolder("AI_Scripts") then makefolder("AI_Scripts") end
-	
-	writefile("AI_Scripts/generated_" .. os.time() .. ".lua", code)
-	SaveBtn.Text = "Сохранено!"
-	task.wait(2)
-	SaveBtn.Text = "Сохранить"
-end)
-
-log("Скрипт успешно загружен!")
+print("=== UI CREATED SUCCESSFULLY ===")
