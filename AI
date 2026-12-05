@@ -1,8 +1,8 @@
 --[[
-	AI Exploit Assistant [MOBILE PRO]
-	- Безопасный перехват сетей (FireServer/InvokeServer).
-	- Сбор контекста: Explorer, GUI, Исходники скриптов.
-	- Сохранение скрипта в папку экзекутора.
+	AI Exploit Assistant [MOBILE MULTI-PROVIDER]
+	- 8 провайдеров ИИ (OpenAI, DeepSeek, Claude, Gemini, Groq, OpenRouter, Cerebras, SambaNova).
+	- Безопасный перехват сетей и сбор контекста.
+	- Сохранение скриптов в файл.
 --]]
 
 local Players = game:GetService("Players")
@@ -17,6 +17,21 @@ local function notify(title, text)
 end
 
 -- ==========================================
+-- БАЗА ПРОВАЙДЕРОВ
+-- ==========================================
+local PROVIDERS = {
+	{ name = "DeepSeek", style = "openai", url = "https://api.deepseek.com/v1/chat/completions", model = "deepseek-coder" },
+	{ name = "OpenAI", style = "openai", url = "https://api.openai.com/v1/chat/completions", model = "gpt-4o-mini" },
+	{ name = "Claude", style = "anthropic", url = "https://api.anthropic.com/v1/messages", model = "claude-3-haiku-20240307" },
+	{ name = "Gemini", style = "gemini", url = "https://generativelanguage.googleapis.com/v1beta/models/", model = "gemini-1.5-flash" },
+	{ name = "Groq", style = "openai", url = "https://api.groq.com/openai/v1/chat/completions", model = "llama-3.3-70b-versatile" },
+	{ name = "OpenRouter", style = "openai", url = "https://openrouter.ai/api/v1/chat/completions", model = "meta-llama/llama-3.1-8b-instruct:free" },
+	{ name = "Cerebras", style = "openai", url = "https://api.cerebras.ai/v1/chat/completions", model = "llama3.1-8b" },
+	{ name = "SambaNova", style = "openai", url = "https://api.sambanova.ai/v1/chat/completions", model = "Meta-Llama-3.1-8B-Instruct" }
+}
+local currentProviderIndex = 1
+
+-- ==========================================
 -- БЕЗОПАСНЫЙ ПЕРЕХВАТ СЕТИ
 -- ==========================================
 local InterceptedRemotes = {}
@@ -28,10 +43,7 @@ local hookSuccess = pcall(function()
 		if isHooking and (method == "FireServer" or method == "InvokeServer") then
 			local args = {...}
 			local argStr = ""
-			for i, v in pairs(args) do 
-				argStr = argStr .. tostring(v) .. (i < #args and ", " or "") 
-			end
-			
+			for i, v in pairs(args) do argStr = argStr .. tostring(v) .. (i < #args and ", " or "") end
 			if #InterceptedRemotes > 15 then table.remove(InterceptedRemotes, 1) end
 			table.insert(InterceptedRemotes, method .. " -> " .. self:GetFullName() .. " | Args: [" .. argStr .. "]")
 		end
@@ -39,32 +51,22 @@ local hookSuccess = pcall(function()
 	end)
 end)
 
-if not hookSuccess then
-    notify("AI", "Хук сетей не поддерживается (ИИ не увидит Remote'ы)")
-end
-
 -- ==========================================
 -- СБОР КОНТЕКСТА (БЕЗОПАСНЫЙ)
 -- ==========================================
 local function buildContext()
-    local context = "\n--- GAME TREE (Explorer) ---\n"
+    local context = "\n--- GAME TREE ---\n"
     local count = 0
-    
-    -- Безопасный обход дерева (без вылетов)
     local function walk(inst, depth)
         if count > 150 or depth > 4 then return end
         count = count + 1
-        
         if inst.Name ~= "Camera" and inst.Name ~= "Terrain" then
             context = context .. string.rep("  ", depth) .. inst.ClassName .. ": " .. inst.Name .. "\n"
-            for _, child in ipairs(inst:GetChildren()) do
-                walk(child, depth + 1)
-            end
+            for _, child in ipairs(inst:GetChildren()) do walk(child, depth + 1) end
         end
     end
     walk(game, 0)
 
-    -- Сбор GUI
     context = context .. "\n--- GUIS ---\n"
     local guiCount = 0
     for _, inst in ipairs(game:GetDescendants()) do
@@ -73,10 +75,9 @@ local function buildContext()
             guiCount = guiCount + 1
             context = context .. inst:GetFullName() .. "\n"
         end
-        if guiCount % 10 == 0 then task.wait() end -- Пауза для телефона
+        if guiCount % 10 == 0 then task.wait() end
     end
 
-    -- Сбор скриптов
     context = context .. "\n--- SCRIPTS ---\n"
     local scriptCount = 0
     local totalChars = 0
@@ -85,18 +86,11 @@ local function buildContext()
         if (inst:IsA("LocalScript") or inst:IsA("Script")) and inst.Name ~= "AI_Mobile_UI" then
             scriptCount = scriptCount + 1
             local src = nil
-            
-            -- Пытаемся достать Source (работает на некоторых мобилках)
             local ok, s = pcall(function() return inst.Source end)
             if ok and s and #s > 0 then src = s end
-            
-            -- НЕ используем decompile (он вешает телефон)
-            
             if src then
                 local header = "\n[SCRIPT: " .. inst:GetFullName() .. "]\n"
-                if totalChars + #header + #src > 8000 then
-                    src = string.sub(src, 1, 8000 - totalChars - #header) .. "\n...[TRUNCATED]"
-                end
+                if totalChars + #header + #src > 8000 then src = string.sub(src, 1, 8000 - totalChars - #header) .. "\n...[TRUNCATED]" end
                 context = context .. header .. src .. "\n"
                 totalChars = totalChars + #header + #src
             end
@@ -104,11 +98,9 @@ local function buildContext()
         if scriptCount % 5 == 0 then task.wait() end
     end
 
-    -- Перехваченные Remote'ы
     if #InterceptedRemotes > 0 then
         context = context .. "\n--- INTERCEPTED REMOTES ---\n" .. table.concat(InterceptedRemotes, "\n")
     end
-
     return context
 end
 
@@ -122,8 +114,8 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.Parent = PlayerGui
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 320, 0, 450)
-Main.Position = UDim2.new(0.5, -160, 0.5, -225)
+Main.Size = UDim2.new(0, 320, 0, 480) -- Чуть увеличили высоту
+Main.Position = UDim2.new(0.5, -160, 0.5, -240)
 Main.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
 Main.Parent = ScreenGui
 Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
@@ -138,7 +130,7 @@ local Title = Instance.new("TextLabel", Drag)
 Title.Size = UDim2.new(1, -40, 1, 0)
 Title.Position = UDim2.new(0, 10, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "AI Exploit PRO"
+Title.Text = "AI Exploit [MULTI]"
 Title.TextColor3 = Color3.new(1,1,1)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 14
@@ -151,11 +143,9 @@ Close.BackgroundTransparency = 1
 Close.Text = "X"
 Close.TextColor3 = Color3.fromRGB(255, 80, 80)
 Close.Font = Enum.Font.GothamBold
-Close.MouseButton1Click:Connect(function()
-    ScreenGui:Destroy()
-end)
+Close.MouseButton1Click:Connect(function() ScreenGui:Destroy() end)
 
--- Drag logic
+-- Drag
 local dragging, dragStart, startPos
 Drag.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -172,20 +162,36 @@ UserInputService.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
 end)
 
--- Поля
+-- Кнопка провайдера
+local ProvBtn = Instance.new("TextButton", Main)
+ProvBtn.Size = UDim2.new(1, -20, 0, 30)
+ProvBtn.Position = UDim2.new(0, 10, 0, 40)
+ProvBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+ProvBtn.Text = "Provider: " .. PROVIDERS[1].name
+ProvBtn.TextColor3 = Color3.new(1,1,1)
+ProvBtn.Font = Enum.Font.GothamBold
+ProvBtn.TextSize = 12
+Instance.new("UICorner", ProvBtn).CornerRadius = UDim.new(0, 6)
+ProvBtn.MouseButton1Click:Connect(function()
+	currentProviderIndex = currentProviderIndex % #PROVIDERS + 1
+	ProvBtn.Text = "Provider: " .. PROVIDERS[currentProviderIndex].name
+end)
+
+-- Поле для ключа
 local KeyBox = Instance.new("TextBox", Main)
 KeyBox.Size = UDim2.new(1, -20, 0, 35)
-KeyBox.Position = UDim2.new(0, 10, 0, 40)
+KeyBox.Position = UDim2.new(0, 10, 0, 80)
 KeyBox.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
-KeyBox.PlaceholderText = "API Ключ (DeepSeek)"
+KeyBox.PlaceholderText = "API Ключ"
 KeyBox.TextColor3 = Color3.new(1,1,1)
 KeyBox.Font = Enum.Font.Gotham
 KeyBox.TextSize = 12
 Instance.new("UICorner", KeyBox).CornerRadius = UDim.new(0, 6)
 
+-- Поле для промпта
 local PromptBox = Instance.new("TextBox", Main)
-PromptBox.Size = UDim2.new(1, -20, 0, 70)
-PromptBox.Position = UDim2.new(0, 10, 0, 85)
+PromptBox.Size = UDim2.new(1, -20, 0, 60)
+PromptBox.Position = UDim2.new(0, 10, 0, 125)
 PromptBox.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
 PromptBox.PlaceholderText = "Что сделать? (ИИ прочтет скрипты и Remote'ы)"
 PromptBox.TextColor3 = Color3.new(1,1,1)
@@ -196,9 +202,10 @@ PromptBox.TextXAlignment = Enum.TextXAlignment.Left
 PromptBox.TextYAlignment = Enum.TextYAlignment.Top
 Instance.new("UICorner", PromptBox).CornerRadius = UDim.new(0, 6)
 
+-- Кнопки
 local Send = Instance.new("TextButton", Main)
 Send.Size = UDim2.new(0.5, -15, 0, 35)
-Send.Position = UDim2.new(0, 10, 0, 165)
+Send.Position = UDim2.new(0, 10, 0, 195)
 Send.BackgroundColor3 = Color3.fromRGB(130, 80, 255)
 Send.Text = "Сгенерировать"
 Send.TextColor3 = Color3.new(1,1,1)
@@ -208,7 +215,7 @@ Instance.new("UICorner", Send).CornerRadius = UDim.new(0, 6)
 
 local SaveBtn = Instance.new("TextButton", Main)
 SaveBtn.Size = UDim2.new(0.5, -15, 0, 35)
-SaveBtn.Position = UDim2.new(0.5, 5, 0, 165)
+SaveBtn.Position = UDim2.new(0.5, 5, 0, 195)
 SaveBtn.BackgroundColor3 = Color3.fromRGB(60, 220, 120)
 SaveBtn.Text = "Сохранить"
 SaveBtn.TextColor3 = Color3.new(0,0,0)
@@ -216,9 +223,10 @@ SaveBtn.Font = Enum.Font.GothamBold
 SaveBtn.TextSize = 12
 Instance.new("UICorner", SaveBtn).CornerRadius = UDim.new(0, 6)
 
+-- Поле вывода
 local Output = Instance.new("TextBox", Main)
-Output.Size = UDim2.new(1, -20, 1, -215)
-Output.Position = UDim2.new(0, 10, 0, 210)
+Output.Size = UDim2.new(1, -20, 1, -245)
+Output.Position = UDim2.new(0, 10, 0, 240)
 Output.BackgroundColor3 = Color3.fromRGB(10, 10, 15)
 Output.Text = "Жду запрос..."
 Output.TextColor3 = Color3.fromRGB(200,200,200)
@@ -232,59 +240,86 @@ Output.TextYAlignment = Enum.TextYAlignment.Top
 Instance.new("UICorner", Output).CornerRadius = UDim.new(0, 6)
 
 -- ==========================================
--- ЛОГИКА
+-- ЛОГИКА ЗАПРОСА
 -- ==========================================
 local function httpPost(url, headers, body)
     local reqFn = syn and syn.request or http and http.request or http_request or request
-    if reqFn then
-        return reqFn({Url = url, Method = "POST", Headers = headers, Body = body})
-    end
+    if reqFn then return reqFn({Url = url, Method = "POST", Headers = headers, Body = body}) end
     return HttpService:RequestAsync({Url = url, Method = "POST", Headers = headers, Body = body})
 end
 
 Send.MouseButton1Click:Connect(function()
     local key = KeyBox.Text
     local prompt = PromptBox.Text
+    local prov = PROVIDERS[currentProviderIndex]
     
     if key == "" or prompt == "" then
         Output.Text = "ОШИБКА: Заполни ключ и текст!"
         return
     end
     
-    Output.Text = "Сканирую игру (Explorer, GUI, Скрипты, Remote'ы)..."
+    Output.Text = "Сканирую игру и отправляю запрос в " .. prov.name .. "..."
     notify("AI", "Сбор контекста...")
     
     task.spawn(function()
         local gameContext = buildContext()
-        
-        Output.Text = "Отправка в ИИ (DeepSeek)..."
-        notify("AI", "Запрос к API...")
-        
         local fullPrompt = prompt .. "\n\n" .. gameContext
-        local body = HttpService:JSONEncode({
-            model = "deepseek-coder",
-            messages = {
-                { role = "system", content = "You are an Elite Roblox Exploit Developer. Use the provided GAME TREE, GUIS, SCRIPTS and INTERCEPTED REMOTES to write a perfect script. Return ONLY working Luau code in ```lua ... ``` blocks." },
-                { role = "user", content = fullPrompt }
-            }
-        })
-        local headers = {
-            ["Content-Type"] = "application/json",
-            ["Authorization"] = "Bearer " .. key
-        }
+        local sysPrompt = "You are an Elite Roblox Exploit Developer. Use the provided context to write a perfect script. Return ONLY Luau code in ```lua ... ``` blocks."
         
-        local ok, res = pcall(function() return httpPost("https://api.deepseek.com/v1/chat/completions", headers, body) end)
+        local headers = { ["Content-Type"] = "application/json" }
+        local bodyData = {}
+        
+        -- Формируем запрос под конкретного провайдера
+        if prov.style == "openai" then
+            headers["Authorization"] = "Bearer " .. key
+            bodyData = {
+                model = prov.model,
+                messages = { { role = "system", content = sysPrompt }, { role = "user", content = fullPrompt } }
+            }
+        elseif prov.style == "anthropic" then
+            headers["x-api-key"] = key
+            headers["anthropic-version"] = "2023-06-01"
+            bodyData = {
+                model = prov.model,
+                max_tokens = 2048,
+                system = sysPrompt,
+                messages = { { role = "user", content = fullPrompt } }
+            }
+        elseif prov.style == "gemini" then
+            local url = prov.url .. prov.model .. ":generateContent?key=" .. key
+            prov.url = url -- Временно подменяем URL для запроса
+            bodyData = {
+                systemInstruction = { parts = { { text = sysPrompt } } },
+                contents = { { role = "user", parts = { { text = fullPrompt } } } }
+            }
+        end
+
+        local ok, res = pcall(function() 
+            return httpPost(prov.url, headers, HttpService:JSONEncode(bodyData)) 
+        end)
+        
+        -- Возвращаем URL обратно (если это был Gemini)
+        if prov.style == "gemini" then
+            prov.url = "https://generativelanguage.googleapis.com/v1beta/models/"
+        end
         
         if ok and res then
             local status = res.StatusCode or 200
             if status >= 200 and status < 300 then
                 local data = HttpService:JSONDecode(res.Body)
-                if data.choices and data.choices[1] then
-                    Output.Text = data.choices[1].message.content
-                    notify("AI", "Успех! Код готов.")
-                else
-                    Output.Text = "Ошибка ответа:\n" .. res.Body
+                local resultText = ""
+                
+                -- Парсим ответ под каждого провайдера
+                if prov.style == "openai" then
+                    resultText = data.choices[1].message.content
+                elseif prov.style == "anthropic" then
+                    resultText = data.content[1].text
+                elseif prov.style == "gemini" then
+                    resultText = data.candidates[1].content.parts[1].text
                 end
+                
+                Output.Text = resultText
+                notify("AI", "Успех! Код готов.")
             else
                 Output.Text = "Ошибка HTTP " .. status .. ":\n" .. res.Body
             end
@@ -297,27 +332,19 @@ end)
 SaveBtn.MouseButton1Click:Connect(function()
     local text = Output.Text
     if text == "Жду запрос..." or text == "" then return end
-    
-    -- Ищем код в ```lua ... ```
     local code = text:match("```lua\n(.-)```") or text:match("```\n(.-)```") or text
     
     if not writefile then
-        Output.Text = "ОШИБКА: Твой экзекутор не поддерживает сохранение файлов (writefile)!"
+        Output.Text = "ОШИБКА: Экзекутор не поддерживает writefile!"
         return
     end
     
     local ok, err = pcall(function()
-        if not isfolder or not isfolder("AI_Scripts") then
-            makefolder("AI_Scripts")
-        end
-        local fileName = "AI_Scripts/Exploit_" .. os.time() .. ".lua"
-        writefile(fileName, code)
-        notify("AI", "Сохранено в " .. fileName)
+        if not isfolder or not isfolder("AI_Scripts") then makefolder("AI_Scripts") end
+        writefile("AI_Scripts/Exploit_" .. os.time() .. ".lua", code)
+        notify("AI", "Сохранено в AI_Scripts")
     end)
-    
-    if not ok then
-        Output.Text = "Ошибка сохранения: " .. tostring(err)
-    end
+    if not ok then Output.Text = "Ошибка: " .. tostring(err) end
 end)
 
-notify("AI", "Скрипт готов к работе!")
+notify("AI", "Готово! Выбери провайдера и жми Generate.")
