@@ -1,6 +1,13 @@
 local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+
+local function log(msg)
+	print("[AI Assistant] " .. tostring(msg))
+end
+
+log("Инициализация...")
 
 -- ==========================================
 -- НАСТРОЙКИ ПРОВАЙДЕРОВ
@@ -8,29 +15,25 @@ local UserInputService = game:GetService("UserInputService")
 local PROVIDERS = {
 	{ name = "DeepSeek", style = "openai", url = "https://api.deepseek.com/v1/chat/completions", model = "deepseek-coder" },
 	{ name = "OpenAI", style = "openai", url = "https://api.openai.com/v1/chat/completions", model = "gpt-4o" },
-	{ name = "Claude", style = "anthropic", url = "https://api.anthropic.com/v1/messages", model = "claude-3-5-sonnet-20240620" },
-	{ name = "Gemini", style = "gemini", url = "https://generativelanguage.googleapis.com/v1beta/models/", model = "gemini-1.5-pro" },
-	{ name = "OpenRouter", style = "openai", url = "https://openrouter.ai/api/v1/chat/completions", model = "anthropic/claude-3.5-sonnet" }
+	{ name = "Gemini", style = "gemini", url = "https://generativelanguage.googleapis.com/v1beta/models/", model = "gemini-1.5-pro" }
 }
 local currentProviderIndex = 1
 
 local SYSTEM_PROMPT = [[
-You are an Elite Roblox Luau Exploit Developer. You are writing scripts for a PC executor (injector).
+You are an Elite Roblox Luau Exploit Developer. You are writing scripts for a PC executor.
 RULES:
 1. Use modern Luau. NEVER use wait(), use task.wait(). Use task.spawn().
-2. Analyze the provided "GAME SCRIPTS" and "INTERCEPTED REMOTES" to understand the game's mechanics and anti-cheat.
-3. If you need server-side actions, generate code that fires the exact RemoteEvents provided in the context.
-4. Return code ONLY inside ```lua ... ``` blocks.
-5. No explanations. Just pure, working code.
+2. Analyze the provided GAME SCRIPTS and INTERCEPTED REMOTES.
+3. Return code ONLY inside ```lua ... ``` blocks.
 ]]
 
 -- ==========================================
--- ПЕРЕХВАТЧИК СЕТИ (HOOK)
+-- БЕЗОПАСНЫЙ ПЕРЕХВАТЧИК
 -- ==========================================
 local InterceptedRemotes = {}
 local isHooking = true
 
-pcall(function()
+local hookSuccess, hookErr = pcall(function()
 	local oldNamecall
 	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
 		local method = getnamecallmethod()
@@ -40,99 +43,103 @@ pcall(function()
 			for i, v in pairs(args) do
 				argStr = argStr .. tostring(v) .. (i < #args and ", " or "")
 			end
-			if #InterceptedRemotes > 50 then table.remove(InterceptedRemotes, 1) end
+			if #InterceptedRemotes > 30 then table.remove(InterceptedRemotes, 1) end
 			table.insert(InterceptedRemotes, method .. " -> " .. self:GetFullName() .. " | Args: [" .. argStr .. "]")
 		end
 		return oldNamecall(self, ...)
 	end)
 end)
 
--- ==========================================
--- ГЛУБОКИЙ СБОР КОНТЕКСТА
--- ==========================================
-local function getGameTree()
-	local lines, count = {}, 0
-	local function walk(inst, depth)
-		if count >= 150 then return end
-		if inst.Name == "Camera" or inst.Name == "Terrain" then return end
-		count = count + 1
-		table.insert(lines, string.rep("  ", depth) .. inst.ClassName .. " \"" .. inst.Name .. "\"")
-		for _, child in ipairs(inst:GetChildren()) do walk(child, depth + 1) end
-	end
-	walk(game, 0)
-	return table.concat(lines, "\n")
+if not hookSuccess then
+	log("Ошибка хука (возможно, экзекутор не поддерживает hookmetamethod): " .. tostring(hookErr))
 end
 
-local function getGUIs()
-	local lines, count = {}, 0
-	for _, inst in ipairs(game:GetDescendants()) do
-		if inst:IsA("GuiObject") and not inst:FindFirstAncestor("AI_Assistant_UI") then
-			count = count + 1
-			table.insert(lines, inst:GetFullName())
-			if count >= 50 then break end
-		end
-	end
-	return table.concat(lines, "\n")
-end
-
+-- ==========================================
+-- БЕЗОПАСНЫЙ СБОР КОНТЕКСТА
+-- ==========================================
 local function getScriptSources()
 	local dump, total = "", 0
-	local maxChars = 15000 -- Лимит, чтобы не превысить токены API
-	for _, inst in ipairs(game:GetDescendants()) do
-		if total >= maxChars then break end
-		if (inst:IsA("LocalScript") or inst:IsA("Script")) and inst.Name ~= "AI_Assistant_UI" then
-			local src = nil
-			local ok, s = pcall(function() return inst.Source end)
-			if ok and s and #s > 0 then src = s end
-			if not src and decompile then
-				local ok2, d = pcall(decompile, inst)
-				if ok2 and d then src = d end
-			end
-			if src then
-				local header = "\n--- SCRIPT: " .. inst:GetFullName() .. " ---\n"
-				if total + #header + #src > maxChars then
-					src = string.sub(src, 1, maxChars - total - #header) .. "\n...[TRUNCATED]..."
+	local maxChars = 10000
+	local count = 0
+	
+	-- Используем pcall, чтобы не крашнуться на защищенных объектах
+	pcall(function()
+		for _, inst in ipairs(game:GetDescendants()) do
+			if total >= maxChars then break end
+			
+			-- Каждые 50 объектов делаем паузу, чтобы игра не зависла
+			count = count + 1
+			if count % 50 == 0 then task.wait() end
+			
+			if (inst:IsA("LocalScript") or inst:IsA("Script")) and inst.Name ~= "AI_Assistant_UI" then
+				local src = nil
+				local ok, s = pcall(function() return inst.Source end)
+				if ok and s and #s > 0 then src = s end
+				
+				if not src and decompile then
+					local ok2, d = pcall(decompile, inst)
+					if ok2 and d then src = d end
 				end
-				dump = dump .. header .. src .. "\n"
-				total = total + #header + #src
+				
+				if src then
+					local header = "\n--- SCRIPT: " .. inst:GetFullName() .. " ---\n"
+					if total + #header + #src > maxChars then
+						src = string.sub(src, 1, maxChars - total - #header) .. "\n...[TRUNCATED]..."
+					end
+					dump = dump .. header .. src .. "\n"
+					total = total + #header + #src
+				end
 			end
 		end
-	end
+	end)
+	
 	return dump
 end
 
 -- ==========================================
--- HTTP ЗАПРОСЫ
+-- HTTP
 -- ==========================================
 local function req(options)
 	if syn and syn.request then return syn.request(options) end
 	if http and http.request then return http.request(options) end
-	if fluxus and fluxus.request then return fluxus.request(options) end
 	if request then return request(options) end
 	return HttpService:RequestAsync(options)
 end
 
 local function httpJson(url, headers, body)
 	local res = req({ Url = url, Method = "POST", Headers = headers, Body = HttpService:JSONEncode(body) })
-	if (res.StatusCode or (res.Success and 200)) >= 200 and (res.StatusCode or 200) < 300 then
+	local status = res.StatusCode or (res.Success and 200) or 500
+	if status >= 200 and status < 300 then
 		return HttpService:JSONDecode(res.Body)
 	else
-		error("API Error: " .. tostring(res.Body))
+		error("API Error (" .. status .. "): " .. tostring(res.Body))
 	end
 end
 
 -- ==========================================
--- PREMIUM UI
+-- UI (ЗАЩИЩЕННЫЙ ОТ ВЫЛЕТОВ)
 -- ==========================================
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "AI_Assistant_UI"
 ScreenGui.ResetOnSpawn = false
-ScreenGui.Parent = gethui and gethui() or game:GetService("CoreGui")
+
+-- Безопасное определение родителя для UI
+local parentOk = pcall(function()
+	if gethui then
+		ScreenGui.Parent = gethui()
+	else
+		ScreenGui.Parent = game:GetService("CoreGui")
+	end
+end)
+
+if not parentOk then
+	ScreenGui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+end
 
 local Colors = {
 	Bg = Color3.fromRGB(15, 15, 18),
 	Sidebar = Color3.fromRGB(22, 22, 28),
-	Accent = Color3.fromRGB(160, 90, 255), -- Neon Purple
+	Accent = Color3.fromRGB(160, 90, 255),
 	Text = Color3.fromRGB(245, 245, 245),
 	Dim = Color3.fromRGB(130, 130, 140),
 	Field = Color3.fromRGB(32, 32, 40),
@@ -168,7 +175,6 @@ UserInputService.InputChanged:Connect(function(input)
 	end
 end)
 
--- Sidebar & Tabs
 local Sidebar = Instance.new("Frame", Main)
 Sidebar.Size = UDim2.new(0, 150, 1, 0)
 Sidebar.BackgroundColor3 = Colors.Sidebar
@@ -207,24 +213,16 @@ local TabAI = Instance.new("Frame", Content)
 TabAI.Size = UDim2.new(1, 0, 1, 0)
 TabAI.BackgroundTransparency = 1
 
-local TabLogs = Instance.new("ScrollingFrame", Content)
-TabLogs.Size = UDim2.new(1, 0, 1, 0)
-TabLogs.BackgroundTransparency = 1
-TabLogs.ScrollBarThickness = 4
-TabLogs.Visible = false
-
 local TabConfig = Instance.new("Frame", Content)
 TabConfig.Size = UDim2.new(1, 0, 1, 0)
 TabConfig.BackgroundTransparency = 1
 TabConfig.Visible = false
 
 local BtnAI = createTab("AI Generator", 20, TabAI)
-local BtnLogs = createTab("Network Logs", 60, TabLogs)
-local BtnConfig = createTab("Settings / API", 100, TabConfig)
+local BtnConfig = createTab("Settings / API", 60, TabConfig)
 BtnAI.TextColor3 = Colors.Text
 BtnAI.BackgroundTransparency = 0
 
--- AI Tab
 local PromptBox = Instance.new("TextBox", TabAI)
 PromptBox.Size = UDim2.new(1, 0, 0, 85)
 PromptBox.BackgroundColor3 = Colors.Field
@@ -253,7 +251,7 @@ local SaveBtn = Instance.new("TextButton", TabAI)
 SaveBtn.Size = UDim2.new(0.5, -5, 0, 35)
 SaveBtn.Position = UDim2.new(0.5, 5, 0, 95)
 SaveBtn.BackgroundColor3 = Colors.Green
-SaveBtn.Text = "Сохранить скрипт"
+SaveBtn.Text = "Сохранить"
 SaveBtn.TextColor3 = Color3.new(0, 0, 0)
 SaveBtn.Font = Enum.Font.GothamBold
 Instance.new("UICorner", SaveBtn).CornerRadius = UDim.new(0, 6)
@@ -273,26 +271,6 @@ OutputBox.TextYAlignment = Enum.TextYAlignment.Top
 OutputBox.Text = "-- Ожидание запроса..."
 Instance.new("UICorner", OutputBox).CornerRadius = UDim.new(0, 6)
 
--- Logs Tab
-Instance.new("UIListLayout", TabLogs).Padding = UDim.new(0, 4)
-local function updateLogs()
-	for _, c in ipairs(TabLogs:GetChildren()) do if c:IsA("TextLabel") then c:Destroy() end end
-	for _, log in ipairs(InterceptedRemotes) do
-		local l = Instance.new("TextLabel", TabLogs)
-		l.Size = UDim2.new(1, 0, 0, 0)
-		l.AutomaticSize = Enum.AutomaticSize.Y
-		l.BackgroundColor3 = Colors.Field
-		l.Text = log
-		l.TextColor3 = Colors.Text
-		l.Font = Enum.Font.Code
-		l.TextSize = 11
-		l.TextWrapped = true
-		l.TextXAlignment = Enum.TextXAlignment.Left
-		Instance.new("UICorner", l).CornerRadius = UDim.new(0, 4)
-	end
-end
-
--- Config Tab
 local ProvBtn = Instance.new("TextButton", TabConfig)
 ProvBtn.Size = UDim2.new(1, 0, 0, 35)
 ProvBtn.BackgroundColor3 = Colors.Field
@@ -311,9 +289,7 @@ KeyBox.Font = Enum.Font.Gotham
 KeyBox.PlaceholderText = "API Key (sk-...)"
 Instance.new("UICorner", KeyBox).CornerRadius = UDim.new(0, 6)
 
--- ==========================================
 -- ЛОГИКА
--- ==========================================
 ProvBtn.MouseButton1Click:Connect(function()
 	currentProviderIndex = currentProviderIndex % #PROVIDERS + 1
 	ProvBtn.Text = "Provider: " .. PROVIDERS[currentProviderIndex].name
@@ -323,27 +299,38 @@ SendBtn.MouseButton1Click:Connect(function()
 	local prompt = PromptBox.Text
 	local key = KeyBox.Text
 	if prompt == "" or key == "" then
-		OutputBox.Text = "ОШИБКА: Введи промпт и API ключ (во вкладке Settings)!"
+		OutputBox.Text = "ОШИБКА: Введи промпт и API ключ!"
 		return
 	end
 	
 	local prov = PROVIDERS[currentProviderIndex]
-	OutputBox.Text = "Сканирую игру (скрипты, GUI, Remote'ы)... Это займет пару секунд."
+	OutputBox.Text = "Сканирую игру... (это может занять время)"
+	log("Начало сканирования игры...")
 	
 	task.spawn(function()
-		local fullPrompt = prompt .. "\n\n--- GAME TREE ---\n" .. getGameTree()
-		fullPrompt = fullPrompt .. "\n\n--- GUIS ---\n" .. getGUIs()
-		
-		if #InterceptedRemotes > 0 then
-			fullPrompt = fullPrompt .. "\n\n--- INTERCEPTED REMOTES ---\n" .. table.concat(InterceptedRemotes, "\n")
+		local guiList = ""
+		local count = 0
+		for _, inst in ipairs(game:GetDescendants()) do
+			if count > 50 then break end
+			if inst:IsA("GuiObject") and not inst:FindFirstAncestor("AI_Assistant_UI") then
+				count = count + 1
+				guiList = guiList .. inst:GetFullName() .. "\n"
+			end
 		end
 		
+		log("GUI собраны. Начинаю чтение скриптов...")
 		local scripts = getScriptSources()
+		
+		log("Скрипты собраны. Отправка запроса...")
+		local fullPrompt = prompt .. "\n\n--- GUIS ---\n" .. guiList
+		if #InterceptedRemotes > 0 then
+			fullPrompt = fullPrompt .. "\n\n--- REMOTES ---\n" .. table.concat(InterceptedRemotes, "\n")
+		end
 		if scripts ~= "" then
-			fullPrompt = fullPrompt .. "\n\n--- DECOMPILED SCRIPTS ---\n" .. scripts
+			fullPrompt = fullPrompt .. "\n\n--- SCRIPTS ---\n" .. scripts
 		end
 		
-		OutputBox.Text = "Отправка в " .. prov.name .. " (ожидание ответа)..."
+		OutputBox.Text = "Отправка в " .. prov.name .. "..."
 		local headers = { ["Content-Type"] = "application/json" }
 		
 		local ok, result = pcall(function()
@@ -352,21 +339,22 @@ SendBtn.MouseButton1Click:Connect(function()
 				local body = { model = prov.model, messages = { { role = "system", content = SYSTEM_PROMPT }, { role = "user", content = fullPrompt } } }
 				local data = httpJson(prov.url, headers, body)
 				return data.choices[1].message.content
-			elseif prov.style == "anthropic" then
-				headers["x-api-key"] = key
-				headers["anthropic-version"] = "2023-06-01"
-				local body = { model = prov.model, max_tokens = 4096, system = SYSTEM_PROMPT, messages = { { role = "user", content = fullPrompt } } }
-				local data = httpJson(prov.url, headers, body)
-				return data.content[1].text
 			elseif prov.style == "gemini" then
 				local url = prov.url .. prov.model .. ":generateContent?key=" .. key
 				local body = { systemInstruction = { parts = { { text = SYSTEM_PROMPT } } }, contents = { { role = "user", parts = { { text = fullPrompt } } } } }
 				local data = httpJson(url, headers, body)
 				return data.candidates[1].content.parts[1].text
 			end
+			return "Неподдерживаемый провайдер."
 		end)
 		
-		if ok then OutputBox.Text = result else OutputBox.Text = "ОШИБКА: " .. tostring(result) end
+		if ok then 
+			OutputBox.Text = tostring(result)
+			log("Ответ получен!")
+		else 
+			OutputBox.Text = "ОШИБКА:\n" .. tostring(result)
+			log("Ошибка API: " .. tostring(result))
+		end
 	end)
 end)
 
@@ -381,7 +369,7 @@ SaveBtn.MouseButton1Click:Connect(function()
 	writefile("AI_Scripts/generated_" .. os.time() .. ".lua", code)
 	SaveBtn.Text = "Сохранено!"
 	task.wait(2)
-	SaveBtn.Text = "Сохранить скрипт"
+	SaveBtn.Text = "Сохранить"
 end)
 
-task.spawn(function() while task.wait(2) do if TabLogs.Visible then updateLogs() end end end)
+log("Скрипт успешно загружен!")
