@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
@@ -27,6 +28,11 @@ local Config = {
 	EspSupply = false,
 	EspMonsters = false,
 	GrabIndex = 1,
+	AutoFarm = false,
+	FarmStepDelay = 0.85,
+	SellAtBase = true,
+	AutoSell = false,
+	SellDelay = 1.5,
 	LoggerEnabled = false,
 	LogFilter = "",
 	MaxArgDepth = 3,
@@ -34,10 +40,12 @@ local Config = {
 
 local State = {
 	Running = true,
+	FarmBusy = false,
 	TpLock = nil,
 	Billboards = {},
 	LastScan = 0,
 	LastGrabScan = 0,
+	LastSell = 0,
 	CachedScrap = {},
 	GrabBtn = nil,
 	LogCount = 0,
@@ -93,6 +101,36 @@ local function AddUiLog(msg)
 	end
 end
 
+local function FindRemoteByName(remoteName)
+	local inst = ReplicatedStorage:FindFirstChild(remoteName, true)
+	if inst and (inst:IsA("RemoteFunction") or inst:IsA("RemoteEvent") or inst:IsA("UnreliableRemoteEvent")) then
+		return inst
+	end
+	return nil
+end
+
+local function TriggerSellScrap()
+	local rem = FindRemoteByName("SellScrap")
+	if not rem then
+		AddUiLog("SellScrap not found")
+		return false
+	end
+	if rem:IsA("RemoteFunction") then
+		local ok, res = pcall(function()
+			return rem:InvokeServer()
+		end)
+		AddUiLog("SellScrap: " .. tostring(ok) .. (res ~= nil and (" (" .. tostring(res) .. ")") or ""))
+		return ok
+	elseif rem:IsA("RemoteEvent") then
+		local ok = pcall(function()
+			rem:FireServer()
+		end)
+		AddUiLog("SellScrap fire: " .. tostring(ok))
+		return ok
+	end
+	return false
+end
+
 local function SaveLogsToFile()
 	if not HasFn("writefile") then
 		AddUiLog("writefile missing")
@@ -115,6 +153,9 @@ local function SerializeArg(val, depth, seen)
 		return tostring(val)
 	elseif t == "string" then
 		return string.format("%q", val)
+	elseif t == "buffer" then
+		local okLen, sz = pcall(buffer.len, val)
+		return "<buffer:" .. tostring(okLen and sz or "?") .. ">"
 	elseif t == "Vector3" then
 		return string.format("V3(%.2f, %.2f, %.2f)", val.X, val.Y, val.Z)
 	elseif t == "CFrame" then
@@ -277,6 +318,68 @@ local function TeleportToTarget(target, exactCFrame)
 	end)
 end
 
+local function InteractWithItem(item)
+	if not item or not item.Parent then
+		return
+	end
+	local prompt = item:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if prompt and typeof(fireproximityprompt) == "function" then
+		pcall(fireproximityprompt, prompt)
+	end
+	local part = GetAdornee(item)
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if part and hrp and typeof(firetouchinterest) == "function" then
+		pcall(firetouchinterest, hrp, part, 0)
+		task.wait(0.05)
+		pcall(firetouchinterest, hrp, part, 1)
+	end
+end
+
+local function RunAutoFarmLoop()
+	if State.FarmBusy then
+		return
+	end
+	State.FarmBusy = true
+	task.spawn(function()
+		while State.Running and Config.AutoFarm do
+			local gameFolder = workspace:FindFirstChild("Game")
+			local scrapFolder = gameFolder and gameFolder:FindFirstChild("Scrap")
+			local items = scrapFolder and scrapFolder:GetChildren() or {}
+			if #items > 0 then
+				AddUiLog("Farm wave: " .. tostring(#items) .. " scrap")
+				for _, item in ipairs(items) do
+					if not State.Running or not Config.AutoFarm then
+						break
+					end
+					if item and item.Parent then
+						TeleportToTarget(item, false)
+						task.wait(0.18)
+						InteractWithItem(item)
+						task.wait(Config.FarmStepDelay)
+					end
+				end
+				if State.Running and Config.AutoFarm then
+					if Config.SellAtBase then
+						TeleportToTarget(BaseCFrame, true)
+						task.wait(0.25)
+					end
+					TriggerSellScrap()
+				end
+			else
+				if Config.SellAtBase then
+					TeleportToTarget(BaseCFrame, true)
+					task.wait(0.2)
+				end
+				TriggerSellScrap()
+			end
+			task.wait(Config.SellDelay)
+		end
+		State.FarmBusy = false
+		AddUiLog("AutoFarm stopped")
+	end)
+end
+
 local function FindLocker()
 	local map = workspace:FindFirstChild("Map")
 	local bunker = map and map:FindFirstChild("Bunker")
@@ -413,6 +516,18 @@ if HubLib and type(HubLib.Create) == "function" then
 	end)
 
 	local grabTab = hub:AddTab("Grab")
+	grabTab:AddToggle("Auto Farm Loop", Config.AutoFarm, function(v)
+		Config.AutoFarm = v
+		if v then
+			RunAutoFarmLoop()
+		end
+	end)
+	grabTab:AddToggle("Sell At Base", Config.SellAtBase, function(v)
+		Config.SellAtBase = v
+	end)
+	grabTab:AddSlider("Step Delay", 0.3, 3.0, Config.FarmStepDelay, function(val)
+		Config.FarmStepDelay = val
+	end)
 	State.GrabBtn = grabTab:AddButton("TP Scrap: None", function()
 		local item = State.CachedScrap[Config.GrabIndex]
 		if item and item.Parent then
@@ -453,6 +568,15 @@ if HubLib and type(HubLib.Create) == "function" then
 			TeleportToTarget(bestItem, false)
 		end
 	end)
+	grabTab:AddButton("Sell Scrap Now", function()
+		TriggerSellScrap()
+	end)
+	grabTab:AddToggle("Auto Sell Scrap", Config.AutoSell, function(v)
+		Config.AutoSell = v
+	end)
+	grabTab:AddSlider("Sell Delay", 1, 10, Config.SellDelay, function(val)
+		Config.SellDelay = val
+	end)
 
 	local logTab = hub:AddTab("Log")
 	logTab:AddToggle("Remote Log", Config.LoggerEnabled, function(v)
@@ -487,6 +611,11 @@ RunService.RenderStepped:Connect(function()
 		State.LastGrabScan = now
 		RefreshScrapCache(scrapFolder)
 		UpdateGrabButtonText(playerPos)
+	end
+
+	if Config.AutoSell and (now - State.LastSell) >= Config.SellDelay then
+		State.LastSell = now
+		TriggerSellScrap()
 	end
 
 	local validTargets = {}
