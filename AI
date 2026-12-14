@@ -158,9 +158,11 @@ local LP          = Players.LocalPlayer
 
 local ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
 local MODELS = {
-    "meta/llama-3.3-70b-instruct",
+    "nvidia/nemotron-3-super-120b-a12b",
+    "deepseek-ai/deepseek-v3.2",
     "qwen/qwen2.5-coder-32b-instruct",
-    "meta/llama-3.1-405b-instruct",
+    "google/gemma-2-27b-it",
+}
 }
 local KEY_FILE = "nvidia_key.txt"
 local MAX_ITER = 30
