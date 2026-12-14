@@ -1,46 +1,68 @@
 -- ============================================================
---   CDT AI AGENT — chat mode + drag fix + diagnostics
+--   CDT AI AGENT — fixed (HubLib load + drag + chat)
 -- ============================================================
+
+print("[CDT-AI] === script start ===")
 
 -- ==================== 1. LOAD HUBLIB ====================
 local HUBLIB_URLS = {
-    "https://cdn.jsdelivr.net/gh/ytgeneralisimus-ship-it/dgsdsgg/main/libs",
-    "https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/libs",
+    "https://cdn.jsdelivr.net/gh/ytgeneralisimus-ship-it/dgsdsgg@main/libs",
+    "https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/71eecb4/libs",
+    "https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/main/libs",
 }
 
-local HubLib, libErr = nil, nil
+local HubLib = nil
+local loadedBytes = 0
+
 for _, url in ipairs(HUBLIB_URLS) do
-    local ok, res = pcall(function()
+    print("[HUBLIB] trying " .. url)
+    local ok, result = pcall(function()
         local src = game:HttpGet(url)
-        if not src or #src < 2000 then error("short body: " .. tostring(#src)) end
-        local fn, err = loadstring(src)
-        if not fn then error("compile: " .. tostring(err)) end
-        return fn()
+        if not src or #src < 500 then error("too short: " .. tostring(src and #src or "nil")) end
+        local fn, cerr = loadstring(src)
+        if not fn then error("compile: " .. tostring(cerr)) end
+        local lib = fn()
+        return { lib = lib, size = #src }
     end)
-    if ok and type(res) == "table" and type(res.Create) == "function" then
-        HubLib = res
-        print("[HUBLIB] OK from " .. url .. " (" .. #src .. " bytes)")
+    if ok and type(result) == "table" and result.lib and type(result.lib.Create) == "function" then
+        HubLib = result.lib
+        loadedBytes = result.size
+        print("[HUBLIB] ✓ OK — " .. result.size .. " bytes from " .. url)
         break
     else
-        libErr = res
-        print("[HUBLIB] fail " .. url .. " → " .. tostring(res))
+        local errMsg = ok and "bad result (no .Create)" or tostring(result)
+        print("[HUBLIB] ✗ fail: " .. errMsg)
     end
 end
 
 if not HubLib then
-    warn("[CDT-AI] HUBLIB not loaded: " .. tostring(libErr))
+    warn("[CDT-AI] HUBLIB failed to load. Проверь интернет/URL.")
     return
 end
 
 -- ==================== 2. CREATE GUI ====================
-local hub = HubLib.Create({
-    GuiName    = "CDT_AI_AGENT",
-    Title      = "CDT AI AGENT",
-    Subtitle   = "NVIDIA · chat",
-    Accent     = Color3.fromRGB(120, 180, 255),
-    ShowLoader = false,
-})
-local tab = hub:AddTab("Chat")
+print("[CDT-AI] creating hub…")
+local okCreate, hub = pcall(function()
+    return HubLib.Create({
+        GuiName    = "CDT_AI_AGENT",
+        Title      = "CDT AI AGENT",
+        Subtitle   = "NVIDIA · chat",
+        Accent     = Color3.fromRGB(120, 180, 255),
+        ShowLoader = false,
+    })
+end)
+if not okCreate or not hub then
+    warn("[CDT-AI] hub create failed: " .. tostring(hub))
+    return
+end
+print("[CDT-AI] hub created")
+
+local okTab, tab = pcall(function() return hub:AddTab("Chat") end)
+if not okTab or not tab then
+    warn("[CDT-AI] AddTab failed: " .. tostring(tab))
+    return
+end
+print("[CDT-AI] tab created")
 
 -- ==================== 3. DRAG PATCH ====================
 task.spawn(function()
@@ -104,7 +126,7 @@ task.spawn(function()
         if e.UserInputType == Enum.UserInputType.MouseButton1
            or e.UserInputType == Enum.UserInputType.Touch then d.on = false end
     end)
-    print("[DRAG] patched")
+    print("[DRAG] ✓ patched")
 end)
 
 -- ==================== 4. CHAT UI ====================
@@ -112,21 +134,21 @@ local chatLog = tab:AddLogBox(180)
 local function Log(s)
     local line = tostring(s)
     print("[CDT-AI] " .. line)
-    if chatLog then chatLog(line) end
+    if chatLog then pcall(chatLog, line) end
 end
 
 local inputBox = tab:AddInput("Сообщение…", "", nil)
 
 tab:AddButton("📤 Отправить", function()
-    local txt = inputBox.Text
-    if txt and txt ~= "" then
+    local txt = inputBox and inputBox.Text or ""
+    if txt ~= "" and _G._sendChat then
         inputBox.Text = ""
         _G._sendChat(txt)
     end
 end)
 
 tab:AddButton("🧹 Очистить чат", function()
-    _G._clearChat()
+    if _G._clearChat then _G._clearChat() end
 end)
 
 -- ==================== 5. AI SETUP ====================
@@ -174,9 +196,10 @@ local function getRequestFn()
     if http and type(http.request) == "function" then return http.request end
 end
 local REQUEST_FN = getRequestFn()
+print("[CDT-AI] REQUEST_FN: " .. (REQUEST_FN and "OK" or "NONE"))
 
 local function doPost(url, headers, bodyTable)
-    if not REQUEST_FN then return nil, "no HTTP function" end
+    if not REQUEST_FN then return nil, "no HTTP function in executor" end
     local body = HttpService:JSONEncode(bodyTable)
     local ok, res = pcall(REQUEST_FN, { Url = url, Method = "POST", Headers = headers, Body = body })
     if not ok then return nil, tostring(res) end
@@ -356,18 +379,14 @@ local function execTool(name, args)
 end
 
 -- ==================== 7. CHAT STATE ====================
-local chatHistory = {
-    { role = "system", content = SYSTEM_PROMPT },
-}
+local chatHistory = { { role = "system", content = SYSTEM_PROMPT } }
 local isBusy = false
 
 local function trimHistory()
     if #chatHistory <= 30 then return end
     local sys = chatHistory[1]
     local tail = {}
-    for i = #chatHistory - 27, #chatHistory do
-        tail[#tail + 1] = chatHistory[i]
-    end
+    for i = #chatHistory - 27, #chatHistory do tail[#tail + 1] = chatHistory[i] end
     chatHistory = { sys }
     for _, m in ipairs(tail) do chatHistory[#chatHistory + 1] = m end
 end
@@ -461,7 +480,7 @@ local function sendChat(userText)
             end
         end
         isBusy = false
-        Log("── готово, можно писать дальше ──")
+        Log("── готово ──")
     end)
 end
 
@@ -471,7 +490,7 @@ _G._clearChat = function()
     Log("── чат очищен ──")
 end
 
--- ==================== 8. DIAGNOSTICS & CONFIG ====================
+-- ==================== 8. CONFIG & DIAGNOSTICS ====================
 local keySaved = ""
 if pcall(function() return readfile(KEY_FILE) end) then
     local ok, d = pcall(function() return readfile(KEY_FILE) end)
@@ -493,7 +512,7 @@ tab:AddToggle("Allow set_property", false, function(s) ALLOW_SET_PROP = s end)
 tab:AddSection("Diagnostics")
 tab:AddButton("🔍 Проверить", function()
     Log("── Проверка ──")
-    Log("HubLib: " .. (HubLib and "OK" or "FAIL"))
+    Log("HubLib: OK (" .. loadedBytes .. " bytes)")
     Log("HTTP: " .. (REQUEST_FN and "OK" or "❌ НЕТ (экзекьютор не даёт request)"))
     local k = ""
     if pcall(function() return readfile(KEY_FILE) end) then
@@ -527,19 +546,8 @@ tab:AddButton("🌐 Ping API", function()
 end)
 
 tab:AddButton("📊 Dump localstats", function()
-    local r = TOOL_FN.read_leaderstats()
-    Log(HttpService:JSONEncode(safeVal(r)))
-end)
-
-tab:AddButton("🗂 Список ремоутов", function()
-    local res = TOOL_FN.find_descendants({ root = "game.ReplicatedStorage", class_name = "RemoteEvent", max_results = 200 })
-    Log("RemoteEvent count: " .. tostring(res.count))
-    for i = 1, math.min(50, #res.results) do
-        Log("  " .. res.results[i].Path)
-    end
+    Log(HttpService:JSONEncode(safeVal(TOOL_FN.read_leaderstats())))
 end)
 
 Log("── готов к работе ──")
-Log("1) Вставь NVIDIA ключ выше")
-Log("2) Жми 🔍 Проверить, потом 🌐 Ping API")
-Log("3) Пиши задачу в поле 'Сообщение…' и жми 📤 Отправить")
+print("[CDT-AI] === script ready ===")
