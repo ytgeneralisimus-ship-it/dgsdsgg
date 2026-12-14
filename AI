@@ -4,7 +4,7 @@
 
 -- ==================== ЗАГРУЗКА HUBLIB ====================
 local HUBLIB_URLS = {
-    "https://cdn.jsdelivr.net/gh/ytgeneralisimus-ship-it/dgsdsgg@main/libs",
+    "https://cdn.jsdelivr.net/gh/ytgeneralisimus-ship-it/dgsdsgg/main/libs",
     "https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/71eecb4/libs",
     "https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/main/libs",
 }
