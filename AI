@@ -1,24 +1,37 @@
 -- ============================================================
---   CDT AI AGENT — fixed (HubLib load + drag + chat)
+--   CDT AI AGENT — v2 (review fixes applied)
 -- ============================================================
 
 print("[CDT-AI] === script start ===")
 
--- ==================== 1. LOAD HUBLIB ====================
+-- ==================== 1. HUBLIB ====================
 local HUBLIB_URLS = {
     "https://cdn.jsdelivr.net/gh/ytgeneralisimus-ship-it/dgsdsgg@main/libs",
     "https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/71eecb4/libs",
     "https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/main/libs",
 }
 
-local HubLib = nil
-local loadedBytes = 0
+local function loadLocalHubLib()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then return nil end
+    local okE, exists = pcall(isfile, "my_hublib.lua")
+    if not (okE and exists) then return nil end
+    local okR, src = pcall(readfile, "my_hublib.lua")
+    if not okR or type(src) ~= "string" then return nil end
+    local fn = loadstring(src)
+    if not fn then return nil end
+    local okC, lib = pcall(fn)
+    if okC and type(lib) == "table" and type(lib.Create) == "function" then
+        return lib, #src
+    end
+end
+
+local HubLib, loadedBytes = nil, 0
 
 for _, url in ipairs(HUBLIB_URLS) do
     print("[HUBLIB] trying " .. url)
     local ok, result = pcall(function()
         local src = game:HttpGet(url)
-        if not src or #src < 500 then error("too short: " .. tostring(src and #src or "nil")) end
+        if not src or #src < 500 then error("too short") end
         local fn, cerr = loadstring(src)
         if not fn then error("compile: " .. tostring(cerr)) end
         local lib = fn()
@@ -27,21 +40,24 @@ for _, url in ipairs(HUBLIB_URLS) do
     if ok and type(result) == "table" and result.lib and type(result.lib.Create) == "function" then
         HubLib = result.lib
         loadedBytes = result.size
-        print("[HUBLIB] ✓ OK — " .. result.size .. " bytes from " .. url)
+        print("[HUBLIB] ✓ OK — " .. result.size .. " bytes")
         break
-    else
-        local errMsg = ok and "bad result (no .Create)" or tostring(result)
-        print("[HUBLIB] ✗ fail: " .. errMsg)
     end
+    print("[HUBLIB] ✗ fail: " .. tostring(ok and "bad result" or result))
 end
 
 if not HubLib then
-    warn("[CDT-AI] HUBLIB failed to load. Проверь интернет/URL.")
+    print("[HUBLIB] trying local my_hublib.lua")
+    HubLib, loadedBytes = loadLocalHubLib()
+    if HubLib then print("[HUBLIB] ✓ OK local (" .. loadedBytes .. " bytes)") end
+end
+
+if not HubLib then
+    warn("[CDT-AI] HUBLIB failed. Save it once: writefile('my_hublib.lua', game:HttpGet('https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/71eecb4/libs'))")
     return
 end
 
--- ==================== 2. CREATE GUI ====================
-print("[CDT-AI] creating hub…")
+-- ==================== 2. GUI ====================
 local okCreate, hub = pcall(function()
     return HubLib.Create({
         GuiName    = "CDT_AI_AGENT",
@@ -55,16 +71,14 @@ if not okCreate or not hub then
     warn("[CDT-AI] hub create failed: " .. tostring(hub))
     return
 end
-print("[CDT-AI] hub created")
 
 local okTab, tab = pcall(function() return hub:AddTab("Chat") end)
 if not okTab or not tab then
     warn("[CDT-AI] AddTab failed: " .. tostring(tab))
     return
 end
-print("[CDT-AI] tab created")
 
--- ==================== 3. DRAG PATCH ====================
+-- ==================== 3. DRAG (robust) ====================
 task.spawn(function()
     local UIS = game:GetService("UserInputService")
     local function findGui(n)
@@ -85,16 +99,27 @@ task.spawn(function()
     local main = sg:FindFirstChild("MainWindow")
     if not main then print("[DRAG] MainWindow not found"); return end
 
+    -- fix #8: ImageLabel с TextButton внутри = topBanner
     local topBanner, closeBtn
     for _, c in ipairs(main:GetChildren()) do
-        if c:IsA("ImageLabel") then topBanner = c; break end
+        if c:IsA("ImageLabel") then
+            local btn = c:FindFirstChildOfClass("TextButton")
+            if btn then topBanner = c; closeBtn = btn; break end
+        end
     end
-    if topBanner then
-        for _, c in ipairs(topBanner:GetChildren()) do
-            if c:IsA("TextButton") then closeBtn = c; break end
+    if not topBanner then
+        for _, c in ipairs(main:GetChildren()) do
+            if c:IsA("ImageLabel") then topBanner = c; break end
         end
     end
     if not topBanner then print("[DRAG] topBanner not found"); return end
+
+    -- fix #9: высота шапки динамически
+    local function headerH()
+        local h = topBanner.AbsoluteSize.Y
+        if h and h > 0 then return h end
+        return 48
+    end
 
     local d = { on = false, sPos = nil, sUI = nil }
     UIS.InputBegan:Connect(function(input, gp)
@@ -103,7 +128,7 @@ task.spawn(function()
            and input.UserInputType ~= Enum.UserInputType.Touch then return end
         local p, mp, ms = input.Position, main.AbsolutePosition, main.AbsoluteSize
         if p.X < mp.X or p.X > mp.X + ms.X then return end
-        if p.Y < mp.Y or p.Y > mp.Y + 48 then return end
+        if p.Y < mp.Y or p.Y > mp.Y + headerH() then return end
         if closeBtn then
             local cp, cs = closeBtn.AbsolutePosition, closeBtn.AbsoluteSize
             if p.X >= cp.X and p.X <= cp.X + cs.X
@@ -138,7 +163,6 @@ local function Log(s)
 end
 
 local inputBox = tab:AddInput("Сообщение…", "", nil)
-
 tab:AddButton("📤 Отправить", function()
     local txt = inputBox and inputBox.Text or ""
     if txt ~= "" and _G._sendChat then
@@ -146,7 +170,6 @@ tab:AddButton("📤 Отправить", function()
         _G._sendChat(txt)
     end
 end)
-
 tab:AddButton("🧹 Очистить чат", function()
     if _G._clearChat then _G._clearChat() end
 end)
@@ -158,15 +181,18 @@ local LP          = Players.LocalPlayer
 
 local ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
 local MODELS = {
-    "nvidia/nemotron-3-super-120b-a12b",
     "deepseek-ai/deepseek-v3.2",
     "qwen/qwen2.5-coder-32b-instruct",
     "google/gemma-2-27b-it",
+    "nvidia/nemotron-3-super-120b-a12b",
 }
-}
+_G._model = _G._model or MODELS[1]  -- fix #2
+
 local KEY_FILE = "nvidia_key.txt"
 local MAX_ITER = 30
 local ALLOW_SET_PROP = false
+local TOOL_RESULT_LIMIT = 8000   -- fix #6
+local INSTANCE_PATH_LIMIT = 300  -- fix #12
 
 local SYSTEM_PROMPT = [[Ты AI-агент в Roblox-клиенте CDT. Tools: get_tree, find_descendants,
 get_properties, get_attributes, fire_server, invoke_server, set_property,
@@ -212,6 +238,12 @@ local function doPost(url, headers, bodyTable)
 end
 
 -- ==================== 6. TOOLS ====================
+local function truncate(s, n)
+    s = tostring(s or "")
+    if #s > n then return s:sub(1, n) .. "…" end
+    return s
+end
+
 local function safeVal(v)
     local t = typeof(v)
     if t == "number" or t == "string" or t == "boolean" then return v end
@@ -228,7 +260,9 @@ local function safeVal(v)
     if t == "CFrame" then local p = v.Position; return { Position = { X = p.X, Y = p.Y, Z = p.Z } } end
     if t == "Color3" then return { R = v.R, G = v.G, B = v.B } end
     if t == "EnumItem" then return tostring(v) end
-    if t == "Instance" then return { path = v:GetFullName(), class = v.ClassName } end
+    if t == "Instance" then
+        return { path = v:GetFullName():sub(1, INSTANCE_PATH_LIMIT), class = v.ClassName }  -- fix #12
+    end
     return tostring(v)
 end
 
@@ -278,20 +312,36 @@ function TOOL_FN.get_tree(a)
     local r = node(obj); r.Children = walk(obj, depth); return r
 end
 
+-- fix #13: ручной рекурсивный обход с ранним выходом вместо GetDescendants()
 function TOOL_FN.find_descendants(a)
     local root = resolvePath(a.root or "game")
     if not root then return { error = "root not found" } end
     local maxR = math.min(a.max_results or 100, 500)
     local needle = a.name_contains and tostring(a.name_contains):lower()
-    local res = {}
-    for _, i in ipairs(root:GetDescendants()) do
-        if #res >= maxR then break end
-        local ok = true
-        if a.class_name and i.ClassName ~= a.class_name then ok = false end
-        if ok and needle and not i.Name:lower():find(needle, 1, true) then ok = false end
-        if ok then res[#res + 1] = { Path = i:GetFullName(), Name = i.Name, ClassName = i.ClassName } end
+    local className = a.class_name
+    local res, found = {}, 0
+    local function walk(inst)
+        if found >= maxR then return end
+        local ch = inst:GetChildren()
+        for i = 1, #ch do
+            local c = ch[i]
+            if found >= maxR then return end
+            local match = true
+            if className and c.ClassName ~= className then match = false end
+            if match and needle and not c.Name:lower():find(needle, 1, true) then match = false end
+            if match then
+                found = found + 1
+                res[found] = {
+                    Path = c:GetFullName():sub(1, INSTANCE_PATH_LIMIT),
+                    Name = c.Name,
+                    ClassName = c.ClassName,
+                }
+            end
+            walk(c)
+        end
     end
-    return { count = #res, results = res }
+    walk(root)
+    return { count = found, results = res }
 end
 
 function TOOL_FN.get_properties(a)
@@ -373,6 +423,16 @@ local TOOL_SCHEMAS = {
     { type = "function", ["function"] = { name = "done", description = "Finish", parameters = { type = "object", properties = { message = { type = "string" } }, required = { "message" } } } },
 }
 
+-- fix #7: динамически убираем set_property из схемы, если тул выключен
+local function getSchemas()
+    if ALLOW_SET_PROP then return TOOL_SCHEMAS end
+    local out = {}
+    for _, s in ipairs(TOOL_SCHEMAS) do
+        if s["function"].name ~= "set_property" then out[#out + 1] = s end
+    end
+    return out
+end
+
 local function execTool(name, args)
     local f = TOOL_FN[name]
     if not f then return { error = "unknown tool" } end
@@ -380,15 +440,18 @@ local function execTool(name, args)
     return ok and r or { error = tostring(r) }
 end
 
--- ==================== 7. CHAT STATE ====================
+-- ==================== 7. CHAT ====================
 local chatHistory = { { role = "system", content = SYSTEM_PROMPT } }
 local isBusy = false
 
+-- fix #5: безопасный trim
 local function trimHistory()
-    if #chatHistory <= 30 then return end
+    local n = #chatHistory
+    if n <= 30 then return end
     local sys = chatHistory[1]
+    local keep = 27
     local tail = {}
-    for i = #chatHistory - 27, #chatHistory do tail[#tail + 1] = chatHistory[i] end
+    for i = n - keep + 1, n do tail[#tail + 1] = chatHistory[i] end
     chatHistory = { sys }
     for _, m in ipairs(tail) do chatHistory[#chatHistory + 1] = m end
 end
@@ -397,7 +460,7 @@ local function callAPI(apiKey, model)
     local body = {
         model = model,
         messages = chatHistory,
-        tools = TOOL_SCHEMAS,
+        tools = getSchemas(),       -- fix #7
         tool_choice = "auto",
         temperature = 0.2,
         max_tokens = 2000,
@@ -416,16 +479,20 @@ local function callAPI(apiKey, model)
     return decoded, nil
 end
 
+-- fix #4: один pcall на readfile
+local function readKey()
+    if type(readfile) ~= "function" then return "" end
+    local ok, d = pcall(readfile, KEY_FILE)
+    if ok and type(d) == "string" then return d:gsub("%s+", "") end
+    return ""
+end
+
 local function sendChat(userText)
     if isBusy then Log("⏳ занято, подожди"); return end
     isBusy = true
     _G._doneMsg = nil
 
-    local apiKey = ""
-    if pcall(function() return readfile(KEY_FILE) end) then
-        local ok, d = pcall(function() return readfile(KEY_FILE) end)
-        if ok and d then apiKey = d:gsub("%s+", "") end
-    end
+    local apiKey = readKey()
     if #apiKey < 20 then
         isBusy = false
         Log("❌ Нет API ключа. Вставь nvapi-... в поле выше и тапни Enter.")
@@ -438,13 +505,14 @@ local function sendChat(userText)
     Log("👤 " .. userText)
 
     task.spawn(function()
+        local reason = "unknown"    -- fix #3
         for iter = 1, MAX_ITER do
             Log("▶ iter " .. iter)
             local resp, err = callAPI(apiKey, model)
-            if not resp then Log("❌ " .. tostring(err)); break end
+            if not resp then Log("❌ " .. tostring(err)); reason = "http error"; break end
 
             local choice = resp.choices and resp.choices[1]
-            if not choice then Log("❌ no choices"); break end
+            if not choice then Log("❌ no choices"); reason = "no choices"; break end
             local msg = choice.message
             chatHistory[#chatHistory + 1] = msg
             trimHistory()
@@ -453,36 +521,44 @@ local function sendChat(userText)
                 Log("🤖 " .. tostring(msg.content))
             end
 
-            if msg.tool_calls and #msg.tool_calls > 0 then
-                for _, tc in ipairs(msg.tool_calls) do
-                    local fname = tc["function"].name
-                    local fargsRaw = tc["function"].arguments or "{}"
-                    local okA, fargs = pcall(function() return HttpService:JSONDecode(fargsRaw) end)
-                    if not okA then fargs = {} end
-                    local summary = "?"
-                    pcall(function() summary = HttpService:JSONEncode(fargs):sub(1, 180) end)
-                    Log("  🔧 " .. fname .. "(" .. summary .. ")")
-                    local r = execTool(fname, fargs)
-                    local okJ, rJ = pcall(function() return HttpService:JSONEncode(safeVal(r)) end)
-                    if not okJ then rJ = '{"error":"encode"}' end
-                    Log("    → " .. rJ:sub(1, 250))
-                    chatHistory[#chatHistory + 1] = {
-                        role = "tool",
-                        tool_call_id = tc.id,
-                        content = rJ,
-                    }
-                    if fname == "done" then
-                        Log("🏁 done: " .. tostring(_G._doneMsg))
-                        isBusy = false
-                        return
-                    end
-                end
-            else
+            local hasTools = msg.tool_calls and #msg.tool_calls > 0
+            if not hasTools then
+                reason = "final message"
                 break
             end
+
+            local wasDone = false
+            for _, tc in ipairs(msg.tool_calls) do
+                local fname = tc["function"].name
+                local fargsRaw = tc["function"].arguments or "{}"
+                local okA, fargs = pcall(function() return HttpService:JSONDecode(fargsRaw) end)
+                if not okA then fargs = {} end
+                local summary = "?"
+                pcall(function() summary = HttpService:JSONEncode(fargs):sub(1, 180) end)
+                Log("  🔧 " .. fname .. "(" .. summary .. ")")
+
+                local r = execTool(fname, fargs)
+                local okJ, rJ = pcall(function() return HttpService:JSONEncode(safeVal(r)) end)
+                if not okJ then rJ = '{"error":"encode"}' end
+                Log("    → " .. rJ:sub(1, 250))
+
+                -- fix #6: ограничиваем в историю
+                chatHistory[#chatHistory + 1] = {
+                    role = "tool",
+                    tool_call_id = tc.id,
+                    content = truncate(rJ, TOOL_RESULT_LIMIT),
+                }
+
+                if fname == "done" then
+                    Log("🏁 done: " .. tostring(_G._doneMsg))
+                    wasDone = true
+                    break
+                end
+            end
+            if wasDone then reason = "done"; break end
         end
         isBusy = false
-        Log("── готово ──")
+        Log("── готово (" .. reason .. ") ──")
     end)
 end
 
@@ -492,12 +568,8 @@ _G._clearChat = function()
     Log("── чат очищен ──")
 end
 
--- ==================== 8. CONFIG & DIAGNOSTICS ====================
-local keySaved = ""
-if pcall(function() return readfile(KEY_FILE) end) then
-    local ok, d = pcall(function() return readfile(KEY_FILE) end)
-    if ok and d then keySaved = d:gsub("%s+", "") end
-end
+-- ==================== 8. CONFIG ====================
+local keySaved = readKey()
 
 tab:AddSection("API")
 tab:AddInput("NVIDIA key (nvapi-...)", keySaved, function(t)
@@ -505,7 +577,7 @@ tab:AddInput("NVIDIA key (nvapi-...)", keySaved, function(t)
     if writefile then pcall(function() writefile(KEY_FILE, k) end) end
     Log("key saved: " .. #k .. " chars")
 end)
-tab:AddDropdown("Model", MODELS, MODELS[1], function(sel)
+tab:AddDropdown("Model", MODELS, _G._model, function(sel)
     _G._model = sel
     Log("model = " .. sel)
 end)
@@ -516,22 +588,15 @@ tab:AddButton("🔍 Проверить", function()
     Log("── Проверка ──")
     Log("HubLib: OK (" .. loadedBytes .. " bytes)")
     Log("HTTP: " .. (REQUEST_FN and "OK" or "❌ НЕТ (экзекьютор не даёт request)"))
-    local k = ""
-    if pcall(function() return readfile(KEY_FILE) end) then
-        local ok, d = pcall(function() return readfile(KEY_FILE) end)
-        if ok and d then k = d:gsub("%s+", "") end
-    end
+    local k = readKey()
     Log("Key: " .. (#k >= 20 and ("OK (" .. #k .. " chars)") or "❌ НЕТ"))
     Log("Model: " .. tostring(_G._model or MODELS[1]))
     Log("History: " .. #chatHistory .. " msgs")
+    Log("set_property: " .. (ALLOW_SET_PROP and "ON" or "OFF (тул скрыт из схемы)"))
 end)
 
 tab:AddButton("🌐 Ping API", function()
-    local k = ""
-    if pcall(function() return readfile(KEY_FILE) end) then
-        local ok, d = pcall(function() return readfile(KEY_FILE) end)
-        if ok and d then k = d:gsub("%s+", "") end
-    end
+    local k = readKey()
     if #k < 20 then Log("❌ нет ключа"); return end
     task.spawn(function()
         local res, err = doPost(ENDPOINT, {
@@ -552,4 +617,7 @@ tab:AddButton("📊 Dump localstats", function()
 end)
 
 Log("── готов к работе ──")
+Log("1) Вставь NVIDIA ключ выше")
+Log("2) 🔍 Проверить → 🌐 Ping API")
+Log("3) Пиши задачу в 'Сообщение…' и жми 📤 Отправить")
 print("[CDT-AI] === script ready ===")
