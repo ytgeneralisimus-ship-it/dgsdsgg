@@ -1,698 +1,1238 @@
 local TweenService = game:GetService("TweenService")
 local CoreGui = game:GetService("CoreGui")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
 
 local HubLib = {}
 
-local function HasFn(name)
-	return type(getfenv(0)[name]) == "function" or type(_G[name]) == "function"
-end
+local IsTouch = UserInputService.TouchEnabled
+local IsKeyboard = UserInputService.KeyboardEnabled
 
-local function CallEnv(name, ...)
-	local fn = getfenv(0)[name] or _G[name]
-	if type(fn) == "function" then
-		return pcall(fn, ...)
-	end
-	return false, nil
-end
+local SZ = {
+    ButtonH    = IsTouch and 42 or 34,
+    TabBarH    = IsTouch and 36 or 28,
+    TabW       = IsTouch and 82 or 74,
+    CloseS     = IsTouch and 36 or 30,
+    CloseOffX  = IsTouch and -42 or -37,
+    CloseOffY  = IsTouch and 6 or 9,
+    InputH     = IsTouch and 36 or 32,
+    SliderH    = IsTouch and 50 or 44,
+    ToggleFont = IsTouch and 13 or 12,
+    LabelFont  = IsTouch and 12 or 11,
+    TabFont    = IsTouch and 12 or 11,
+}
 
+local function _genv()
+    if type(getgenv) == "function" then
+        local ok, ge = pcall(getgenv)
+        if ok and type(ge) == "table" then return ge end
+    end
+end
+local function GetFn(name)
+    local fn = getfenv(0)[name]
+    if type(fn) == "function" then return fn end
+    fn = _G[name]
+    if type(fn) == "function" then return fn end
+    local ge = _genv()
+    if ge and type(ge[name]) == "function" then return ge[name] end
+end
+local function HasFn(n) return GetFn(n) ~= nil end
+local function CallEnv(n, ...) local fn = GetFn(n); if fn then return pcall(fn, ...) end; return false, nil end
 local function GetUiParent()
-	local ok, hui = CallEnv("gethui")
-	if ok and hui then
-		return hui
-	end
-	return CoreGui
+    local ok, hui = CallEnv("gethui")
+    if ok and hui then return hui end
+    return CoreGui
 end
-
 local function EnsureAsset(folderName, fileName, url, fallbackId)
-	if not url or url == "" then
-		return fallbackId or ""
-	end
-	if not HasFn("writefile") or not HasFn("getcustomasset") then
-		return fallbackId or url
-	end
-	if HasFn("makefolder") and folderName and folderName ~= "" then
-		pcall(function()
-			local fn = getfenv(0)["makefolder"] or _G["makefolder"]
-			fn(folderName)
-		end)
-	end
-	local path = (folderName and folderName ~= "" and (folderName .. "/" .. fileName)) or fileName
-	local exists = false
-	if HasFn("isfile") then
-		local okEx, resEx = CallEnv("isfile", path)
-		exists = okEx and resEx == true
-	end
-	if not exists then
-		local okGet, body = pcall(function()
-			return game:HttpGet(url)
-		end)
-		if okGet and type(body) == "string" and #body > 0 then
-			local okW = CallEnv("writefile", path, body)
-			if not okW then
-				return fallbackId or ""
-			end
-		else
-			return fallbackId or ""
-		end
-	end
-	local okAsset, assetId = CallEnv("getcustomasset", path)
-	if okAsset and type(assetId) == "string" and #assetId > 0 then
-		return assetId
-	end
-	return fallbackId or ""
+    if not url or url == "" then return fallbackId or "" end
+    if not HasFn("writefile") or not HasFn("getcustomasset") then return fallbackId or url end
+    if HasFn("makefolder") and folderName and folderName ~= "" then CallEnv("makefolder", folderName) end
+    local path = (folderName and folderName ~= "" and (folderName .. "/" .. fileName)) or fileName
+    local exists = false
+    if HasFn("isfile") then
+        local okEx, resEx = CallEnv("isfile", path)
+        exists = okEx and resEx == true
+    end
+    if not exists then
+        local okGet, body = pcall(function() return game:HttpGet(url) end)
+        if okGet and type(body) == "string" and #body > 0 then
+            local okW = CallEnv("writefile", path, body)
+            if not okW then return fallbackId or "" end
+        else return fallbackId or "" end
+    end
+    local okAsset, assetId = CallEnv("getcustomasset", path)
+    if okAsset and type(assetId) == "string" and #assetId > 0 then return assetId end
+    return fallbackId or ""
+end
+local function Clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
 end
 
-local function PlaySoundAsset(parent, soundId, volume, looped)
-	if not soundId or soundId == "" then
-		return nil
-	end
-	local snd = Instance.new("Sound")
-	snd.SoundId = soundId
-	snd.Volume = volume or 0.65
-	snd.Looped = (looped == true)
-	snd.Parent = parent
-	pcall(function()
-		snd:Play()
-	end)
-	return snd
+local TweenCache = {}
+local function TI(dur, style, dir)
+    dur = dur or 0.22; style = style or Enum.EasingStyle.Quint; dir = dir or Enum.EasingDirection.Out
+    local key = tostring(dur) .. "|" .. tostring(style) .. "|" .. tostring(dir)
+    local ti = TweenCache[key]
+    if not ti then ti = TweenInfo.new(dur, style, dir); TweenCache[key] = ti end
+    return ti
+end
+local function TweenObj(obj, props, dur, style, dir)
+    if not obj then return nil end
+    local tw = TweenService:Create(obj, TI(dur, style, dir), props)
+    tw:Play(); return tw
 end
 
-local function TweenObj(obj, props, duration, style, dir)
-	if not obj then
-		return nil
-	end
-	local info = TweenInfo.new(
-		duration or 0.22,
-		style or Enum.EasingStyle.Quint,
-		dir or Enum.EasingDirection.Out
-	)
-	local tw = TweenService:Create(obj, info, props)
-	tw:Play()
-	return tw
+local function MakeSound(parent, id, volume)
+    if not id or id == "" then return nil end
+    local s = Instance.new("Sound")
+    s.SoundId = id; s.Volume = volume or 0.65; s.Parent = parent
+    return s
+end
+
+local function toKeyCode(k)
+    if typeof(k) == "EnumItem" then return k end
+    if type(k) == "string" then
+        local ok, v = pcall(function() return Enum.KeyCode[k] end)
+        if ok then return v end
+    end
+    if type(k) == "number" then return Enum.KeyCode[k] end
 end
 
 function HubLib.Create(opts)
-	opts = opts or {}
-	local folderName = opts.FolderName or "Gta6HubAssets"
-	local hubTitle = opts.Title or "GTA VI HUB"
-	local subTitle = opts.Subtitle or "MOBILE EDITION"
-	local bannerImage = EnsureAsset(folderName, opts.BannerFile or "banner.png", opts.BannerUrl, opts.BannerImage)
-	local orbImage = EnsureAsset(folderName, opts.OrbFile or "orb.png", opts.OrbUrl, opts.OrbImage)
-	local loadSoundId = EnsureAsset(folderName, opts.LoadSoundFile or "intro.mp3", opts.LoadSoundUrl, opts.LoadSoundId)
-	local clickSoundId = EnsureAsset(folderName, opts.ClickSoundFile or "click.mp3", opts.ClickSoundUrl, opts.ClickSoundId)
-	local showLoader = (opts.ShowLoader ~= false)
-	local loadSteps = opts.LoadSteps or {
-		"Initializing GTA VI style UI...",
-		"Loading mobile modules...",
-		"Mounting controls & logger...",
-		"Ready.",
-	}
-
-	local parent = GetUiParent()
-	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = opts.GuiName or "Gta6MobileHubLib"
-	screenGui.ResetOnSpawn = false
-	screenGui.IgnoreGuiInset = true
-	screenGui.Parent = parent
-
-	local function TriggerClickSound()
-		local s = PlaySoundAsset(screenGui, clickSoundId, opts.ClickVolume or 0.45, false)
-		if s then
-			s.Ended:Connect(function()
-				s:Destroy()
-			end)
-		end
-	end
-
-	local loaderFrame = Instance.new("Frame")
-	loaderFrame.Name = "Gta6Loader"
-	loaderFrame.Size = UDim2.fromScale(1, 1)
-	loaderFrame.Position = UDim2.fromScale(0, 0)
-	loaderFrame.BackgroundColor3 = Color3.fromRGB(10, 9, 16)
-	loaderFrame.BackgroundTransparency = 0
-	loaderFrame.BorderSizePixel = 0
-	loaderFrame.ZIndex = 50
-	loaderFrame.Visible = showLoader
-	loaderFrame.Parent = screenGui
-
-	local loaderBgImg = Instance.new("ImageLabel", loaderFrame)
-	loaderBgImg.Size = UDim2.fromScale(1, 1)
-	loaderBgImg.BackgroundTransparency = 1
-	loaderBgImg.Image = bannerImage
-	loaderBgImg.ImageTransparency = 0.72
-	loaderBgImg.ScaleType = Enum.ScaleType.Crop
-	loaderBgImg.ZIndex = 51
-
-	local loaderGrad = Instance.new("UIGradient", loaderFrame)
-	loaderGrad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 12, 28)),
-		ColorSequenceKeypoint.new(0.55, Color3.fromRGB(11, 10, 18)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(36, 14, 32)),
-	})
-	loaderGrad.Rotation = 35
-
-	local glowBar = Instance.new("Frame", loaderFrame)
-	glowBar.Size = UDim2.new(0.7, 0, 0, 3)
-	glowBar.Position = UDim2.new(0.15, 0, 0.36, 0)
-	glowBar.BorderSizePixel = 0
-	glowBar.ZIndex = 52
-	local glowGrad = Instance.new("UIGradient", glowBar)
-	glowGrad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 85, 165)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(165, 95, 255)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 165, 75)),
-	})
-
-	local bigTitle = Instance.new("TextLabel", loaderFrame)
-	bigTitle.Size = UDim2.new(0.86, 0, 0, 54)
-	bigTitle.Position = UDim2.new(0.07, 0, 0.38, 6)
-	bigTitle.BackgroundTransparency = 1
-	bigTitle.Text = string.upper(hubTitle)
-	bigTitle.TextColor3 = Color3.new(1, 1, 1)
-	bigTitle.Font = Enum.Font.GothamBlack
-	bigTitle.TextScaled = true
-	bigTitle.ZIndex = 52
-
-	local bigSub = Instance.new("TextLabel", loaderFrame)
-	bigSub.Size = UDim2.new(0.86, 0, 0, 22)
-	bigSub.Position = UDim2.new(0.07, 0, 0.38, 62)
-	bigSub.BackgroundTransparency = 1
-	bigSub.Text = string.upper(subTitle)
-	bigSub.TextColor3 = Color3.fromRGB(255, 130, 190)
-	bigSub.Font = Enum.Font.GothamBold
-	bigSub.TextSize = 13
-	bigSub.ZIndex = 52
-
-	local statusLabel = Instance.new("TextLabel", loaderFrame)
-	statusLabel.Size = UDim2.new(0.8, 0, 0, 20)
-	statusLabel.Position = UDim2.new(0.1, 0, 0.64, 0)
-	statusLabel.BackgroundTransparency = 1
-	statusLabel.Text = loadSteps[1] or "Loading..."
-	statusLabel.TextColor3 = Color3.fromRGB(215, 210, 230)
-	statusLabel.Font = Enum.Font.GothamMedium
-	statusLabel.TextSize = 12
-	statusLabel.ZIndex = 52
-
-	local barBg = Instance.new("Frame", loaderFrame)
-	barBg.Size = UDim2.new(0.76, 0, 0, 8)
-	barBg.Position = UDim2.new(0.12, 0, 0.68, 0)
-	barBg.BackgroundColor3 = Color3.fromRGB(32, 28, 46)
-	barBg.BorderSizePixel = 0
-	barBg.ZIndex = 52
-	Instance.new("UICorner", barBg).CornerRadius = UDim.new(1, 0)
-
-	local barFill = Instance.new("Frame", barBg)
-	barFill.Size = UDim2.new(0, 0, 1, 0)
-	barFill.BackgroundColor3 = Color3.new(1, 1, 1)
-	barFill.BorderSizePixel = 0
-	barFill.ZIndex = 53
-	Instance.new("UICorner", barFill).CornerRadius = UDim.new(1, 0)
-
-	local fillGrad = Instance.new("UIGradient", barFill)
-	fillGrad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 75, 160)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(155, 90, 255)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 175, 70)),
-	})
-
-	local orb = Instance.new("ImageButton")
-	orb.Name = "FloatingOrb"
-	orb.Size = UDim2.fromOffset(56, 56)
-	orb.Position = UDim2.fromOffset(20, 130)
-	orb.BackgroundColor3 = Color3.fromRGB(24, 18, 36)
-	orb.Image = orbImage
-	orb.ScaleType = Enum.ScaleType.Crop
-	orb.Visible = false
-	orb.Active = true
-	orb.Draggable = true
-	orb.ZIndex = 20
-	orb.Parent = screenGui
-	Instance.new("UICorner", orb).CornerRadius = UDim.new(1, 0)
-
-	local orbStroke = Instance.new("UIStroke", orb)
-	orbStroke.Thickness = 2
-	orbStroke.Color = Color3.fromRGB(255, 95, 175)
-
-	local orbText = Instance.new("TextLabel", orb)
-	orbText.Size = UDim2.fromScale(1, 1)
-	orbText.BackgroundTransparency = 1
-	orbText.Text = "VI"
-	orbText.TextColor3 = Color3.new(1, 1, 1)
-	orbText.Font = Enum.Font.GothamBlack
-	orbText.TextSize = 15
-	orbText.Visible = (orbImage == "")
-	orbText.ZIndex = 21
-
-	local main = Instance.new("Frame")
-	main.Name = "MainWindow"
-	main.Size = UDim2.fromOffset(260, 356)
-	main.Position = UDim2.fromOffset(20, 105)
-	main.BackgroundColor3 = Color3.fromRGB(14, 13, 22)
-	main.BorderSizePixel = 0
-	main.ClipsDescendants = true
-	main.Active = true
-	main.Draggable = true
-	main.Visible = not showLoader
-	main.ZIndex = 10
-	main.Parent = screenGui
-	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
-
-	local mainStroke = Instance.new("UIStroke", main)
-	mainStroke.Thickness = 1.6
-	mainStroke.Color = Color3.fromRGB(155, 85, 235)
-	mainStroke.Transparency = 0.25
-
-	local topBanner = Instance.new("ImageLabel", main)
-	topBanner.Size = UDim2.new(1, 0, 0, 48)
-	topBanner.BackgroundColor3 = Color3.fromRGB(26, 18, 40)
-	topBanner.Image = bannerImage
-	topBanner.ScaleType = Enum.ScaleType.Crop
-	topBanner.BorderSizePixel = 0
-	topBanner.ZIndex = 11
-
-	local topGrad = Instance.new("UIGradient", topBanner)
-	topGrad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(235, 70, 155)),
-		ColorSequenceKeypoint.new(0.55, Color3.fromRGB(115, 65, 215)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 22, 36)),
-	})
-	topGrad.Rotation = 16
-
-	local titleLbl = Instance.new("TextLabel", topBanner)
-	titleLbl.Size = UDim2.new(1, -44, 1, 0)
-	titleLbl.Position = UDim2.fromOffset(12, 0)
-	titleLbl.BackgroundTransparency = 1
-	titleLbl.Text = hubTitle
-	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-	titleLbl.TextColor3 = Color3.new(1, 1, 1)
-	titleLbl.Font = Enum.Font.GothamBlack
-	titleLbl.TextSize = 13
-	titleLbl.ZIndex = 12
-
-	local closeBtn = Instance.new("TextButton", topBanner)
-	closeBtn.Size = UDim2.fromOffset(30, 30)
-	closeBtn.Position = UDim2.new(1, -37, 0, 9)
-	closeBtn.BackgroundColor3 = Color3.fromRGB(18, 16, 28)
-	closeBtn.BackgroundTransparency = 0.15
-	closeBtn.TextColor3 = Color3.new(1, 1, 1)
-	closeBtn.Text = "×"
-	closeBtn.Font = Enum.Font.GothamBold
-	closeBtn.TextSize = 16
-	closeBtn.ZIndex = 12
-	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 7)
-
-	local tabBar = Instance.new("ScrollingFrame", main)
-	tabBar.Size = UDim2.new(1, -14, 0, 28)
-	tabBar.Position = UDim2.fromOffset(7, 54)
-	tabBar.BackgroundTransparency = 1
-	tabBar.ScrollBarThickness = 0
-	tabBar.ScrollingDirection = Enum.ScrollingDirection.X
-	tabBar.CanvasSize = UDim2.fromOffset(0, 28)
-	tabBar.ZIndex = 11
-
-	local tabLayout = Instance.new("UIListLayout", tabBar)
-	tabLayout.FillDirection = Enum.FillDirection.Horizontal
-	tabLayout.Padding = UDim.new(0, 5)
-	tabLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		tabBar.CanvasSize = UDim2.fromOffset(tabLayout.AbsoluteContentSize.X + 8, 28)
-	end)
-
-	local pagesContainer = Instance.new("Frame", main)
-	pagesContainer.Size = UDim2.new(1, -14, 1, -90)
-	pagesContainer.Position = UDim2.fromOffset(7, 86)
-	pagesContainer.BackgroundTransparency = 1
-	pagesContainer.ZIndex = 11
-
-	local tabs = {}
-	local activeTabName = nil
-
-	local function SelectTab(name)
-		activeTabName = name
-		for k, data in pairs(tabs) do
-			local selected = (k == name)
-			data.Page.Visible = selected
-			TweenObj(data.Button, {
-				BackgroundColor3 = selected and Color3.fromRGB(220, 68, 150) or Color3.fromRGB(27, 25, 42)
-			}, 0.16)
-		end
-	end
-
-	closeBtn.MouseButton1Click:Connect(function()
-		TriggerClickSound()
-		TweenObj(closeBtn, { Rotation = 90 }, 0.14)
-		local tw = TweenObj(main, { Size = UDim2.fromOffset(260, 0) }, 0.18)
-		if tw then
-			tw.Completed:Connect(function()
-				main.Visible = false
-				main.Size = UDim2.fromOffset(260, 356)
-				closeBtn.Rotation = 0
-				orb.Position = UDim2.fromOffset(main.Position.X, main.Position.Y)
-				orb.Size = UDim2.fromOffset(12, 12)
-				orb.Visible = true
-				TweenObj(orb, { Size = UDim2.fromOffset(56, 56) }, 0.18, Enum.EasingStyle.Back)
-			end)
-		end
-	end)
-
-	orb.MouseButton1Click:Connect(function()
-		TriggerClickSound()
-		local tw = TweenObj(orb, { Size = UDim2.fromOffset(12, 12) }, 0.14)
-		if tw then
-			tw.Completed:Connect(function()
-				orb.Visible = false
-				orb.Size = UDim2.fromOffset(56, 56)
-				main.Position = UDim2.fromOffset(orb.Position.X, orb.Position.Y)
-				main.Size = UDim2.fromOffset(260, 0)
-				main.Visible = true
-				TweenObj(main, { Size = UDim2.fromOffset(260, 356) }, 0.24, Enum.EasingStyle.Back)
-			end)
-		end
-	end)
-
-	task.spawn(function()
-		local introSound = nil
-		if showLoader then
-			introSound = PlaySoundAsset(screenGui, loadSoundId, opts.LoadVolume or 0.7, false)
-			local total = #loadSteps
-			for i, stepText in ipairs(loadSteps) do
-				statusLabel.Text = stepText
-				local pct = math.clamp(i / math.max(total, 1), 0, 1)
-				local barTw = TweenObj(barFill, { Size = UDim2.new(pct, 0, 1, 0) }, 0.35, Enum.EasingStyle.Sine)
-				if barTw then
-					barTw.Completed:Wait()
-				end
-				task.wait(0.16)
-			end
-			local fadeTw = TweenObj(loaderFrame, { BackgroundTransparency = 1 }, 0.3, Enum.EasingStyle.Sine)
-			TweenObj(loaderBgImg, { ImageTransparency = 1 }, 0.25)
-			TweenObj(bigTitle, { TextTransparency = 1 }, 0.22)
-			TweenObj(bigSub, { TextTransparency = 1 }, 0.22)
-			TweenObj(statusLabel, { TextTransparency = 1 }, 0.22)
-			TweenObj(barBg, { BackgroundTransparency = 1 }, 0.22)
-			TweenObj(barFill, { BackgroundTransparency = 1 }, 0.22)
-			TweenObj(glowBar, { BackgroundTransparency = 1 }, 0.22)
-			if fadeTw then
-				fadeTw.Completed:Wait()
-			end
-			loaderFrame.Visible = false
-			if introSound then
-				task.delay(2, function()
-					pcall(function()
-						introSound:Destroy()
-					end)
-				end)
-			end
-		end
-		main.Size = UDim2.fromOffset(260, 24)
-		main.Visible = true
-		TweenObj(main, { Size = UDim2.fromOffset(260, 356) }, 0.26, Enum.EasingStyle.Back)
-	end)
-
-	local api = {}
-
-	function api:PlayMediaSound(urlOrId, fileName, volume)
-		local id = EnsureAsset(folderName, fileName or "custom.mp3", urlOrId, urlOrId)
-		local s = PlaySoundAsset(screenGui, id, volume or 0.7, false)
-		if s then
-			s.Ended:Connect(function()
-				s:Destroy()
-			end)
-		end
-	end
-
-	function api:AddTab(name)
-		local btn = Instance.new("TextButton", tabBar)
-		btn.Size = UDim2.new(0, 74, 1, 0)
-		btn.BackgroundColor3 = Color3.fromRGB(27, 25, 42)
-		btn.TextColor3 = Color3.new(1, 1, 1)
-		btn.Font = Enum.Font.GothamBold
-		btn.TextSize = 11
-		btn.Text = name
-		btn.ZIndex = 12
-		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-
-		local page = Instance.new("ScrollingFrame", pagesContainer)
-		page.Name = name .. "Page"
-		page.Size = UDim2.fromScale(1, 1)
-		page.BackgroundTransparency = 1
-		page.ScrollBarThickness = 3
-		page.CanvasSize = UDim2.fromOffset(0, 360)
-		page.Visible = false
-		page.ZIndex = 12
-
-		local list = Instance.new("UIListLayout", page)
-		list.Padding = UDim.new(0, 6)
-		list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-			page.CanvasSize = UDim2.fromOffset(0, list.AbsoluteContentSize.Y + 12)
-		end)
-
-		tabs[name] = { Button = btn, Page = page }
-		btn.MouseButton1Click:Connect(function()
-			TriggerClickSound()
-			SelectTab(name)
-		end)
-
-		if not activeTabName then
-			SelectTab(name)
-		end
-
-		local tabApi = {}
-
-		function tabApi:AddToggle(labelText, defaultState, callback)
-			local state = (defaultState == true)
-			local row = Instance.new("TextButton", page)
-			row.Size = UDim2.new(1, -4, 0, 34)
-			row.BackgroundColor3 = state and Color3.fromRGB(168, 52, 128) or Color3.fromRGB(26, 25, 40)
-			row.TextColor3 = Color3.new(1, 1, 1)
-			row.Font = Enum.Font.GothamBold
-			row.TextSize = 12
-			row.Text = labelText .. ": " .. (state and "ON" or "OFF")
-			row.ZIndex = 13
-			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
-
-			local stroke = Instance.new("UIStroke", row)
-			stroke.Thickness = 1
-			stroke.Color = state and Color3.fromRGB(255, 110, 190) or Color3.fromRGB(65, 60, 95)
-			stroke.Transparency = 0.3
-
-			row.MouseButton1Click:Connect(function()
-				TriggerClickSound()
-				state = not state
-				row.Text = labelText .. ": " .. (state and "ON" or "OFF")
-				TweenObj(row, {
-					BackgroundColor3 = state and Color3.fromRGB(168, 52, 128) or Color3.fromRGB(26, 25, 40)
-				}, 0.16)
-				TweenObj(stroke, {
-					Color = state and Color3.fromRGB(255, 110, 190) or Color3.fromRGB(65, 60, 95)
-				}, 0.16)
-				if callback then
-					callback(state)
-				end
-			end)
-
-			return row
-		end
-
-		function tabApi:AddButton(labelText, callback)
-			local btnItem = Instance.new("TextButton", page)
-			btnItem.Size = UDim2.new(1, -4, 0, 34)
-			btnItem.BackgroundColor3 = Color3.fromRGB(34, 30, 54)
-			btnItem.TextColor3 = Color3.new(1, 1, 1)
-			btnItem.Font = Enum.Font.GothamBold
-			btnItem.TextSize = 12
-			btnItem.Text = labelText
-			btnItem.ZIndex = 13
-			Instance.new("UICorner", btnItem).CornerRadius = UDim.new(0, 7)
-
-			btnItem.MouseButton1Click:Connect(function()
-				TriggerClickSound()
-				TweenObj(btnItem, { BackgroundColor3 = Color3.fromRGB(235, 75, 155) }, 0.08)
-				task.delay(0.1, function()
-					TweenObj(btnItem, { BackgroundColor3 = Color3.fromRGB(34, 30, 54) }, 0.16)
-				end)
-				if callback then
-					callback()
-				end
-			end)
-
-			return btnItem
-		end
-
-		function tabApi:AddDropdown(labelText, options, defaultOption, callback)
-			options = options or {}
-			local idx = 1
-			for i, v in ipairs(options) do
-				if v == defaultOption then
-					idx = i
-					break
-				end
-			end
-			local current = options[idx] or ""
-
-			local ddBtn = Instance.new("TextButton", page)
-			ddBtn.Size = UDim2.new(1, -4, 0, 34)
-			ddBtn.BackgroundColor3 = Color3.fromRGB(29, 27, 46)
-			ddBtn.TextColor3 = Color3.new(1, 1, 1)
-			ddBtn.Font = Enum.Font.GothamBold
-			ddBtn.TextSize = 11
-			ddBtn.Text = labelText .. ": " .. tostring(current)
-			ddBtn.ZIndex = 13
-			Instance.new("UICorner", ddBtn).CornerRadius = UDim.new(0, 7)
-
-			ddBtn.MouseButton1Click:Connect(function()
-				TriggerClickSound()
-				if #options == 0 then
-					return
-				end
-				idx += 1
-				if idx > #options then
-					idx = 1
-				end
-				current = options[idx]
-				ddBtn.Text = labelText .. ": " .. tostring(current)
-				TweenObj(ddBtn, { BackgroundColor3 = Color3.fromRGB(120, 52, 175) }, 0.1)
-				task.delay(0.12, function()
-					TweenObj(ddBtn, { BackgroundColor3 = Color3.fromRGB(29, 27, 46) }, 0.14)
-				end)
-				if callback then
-					callback(current)
-				end
-			end)
-
-			return ddBtn
-		end
-
-		function tabApi:AddSlider(labelText, minVal, maxVal, defaultVal, callback)
-			minVal = minVal or 0
-			maxVal = maxVal or 100
-			local val = math.clamp(defaultVal or minVal, minVal, maxVal)
-
-			local holder = Instance.new("Frame", page)
-			holder.Size = UDim2.new(1, -4, 0, 44)
-			holder.BackgroundColor3 = Color3.fromRGB(24, 23, 38)
-			holder.BorderSizePixel = 0
-			holder.ZIndex = 13
-			Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 7)
-
-			local lbl = Instance.new("TextLabel", holder)
-			lbl.Size = UDim2.new(1, -12, 0, 18)
-			lbl.Position = UDim2.fromOffset(6, 3)
-			lbl.BackgroundTransparency = 1
-			lbl.TextXAlignment = Enum.TextXAlignment.Left
-			lbl.TextColor3 = Color3.new(1, 1, 1)
-			lbl.Font = Enum.Font.GothamBold
-			lbl.TextSize = 11
-			lbl.Text = labelText .. ": " .. tostring(val)
-			lbl.ZIndex = 14
-
-			local track = Instance.new("TextButton", holder)
-			track.Size = UDim2.new(1, -12, 0, 12)
-			track.Position = UDim2.fromOffset(6, 25)
-			track.BackgroundColor3 = Color3.fromRGB(44, 40, 68)
-			track.Text = ""
-			track.AutoButtonColor = false
-			track.ZIndex = 14
-			Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
-
-			local fill = Instance.new("Frame", track)
-			local ratio = (maxVal > minVal) and ((val - minVal) / (maxVal - minVal)) or 0
-			fill.Size = UDim2.new(ratio, 0, 1, 0)
-			fill.BackgroundColor3 = Color3.fromRGB(235, 75, 155)
-			fill.BorderSizePixel = 0
-			fill.ZIndex = 15
-			Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-
-			track.MouseButton1Click:Connect(function()
-				TriggerClickSound()
-				local step = (maxVal - minVal) / 10
-				val = val + step
-				if val > maxVal then
-					val = minVal
-				end
-				val = math.floor(val + 0.5)
-				local r = (maxVal > minVal) and ((val - minVal) / (maxVal - minVal)) or 0
-				fill.Size = UDim2.new(r, 0, 1, 0)
-				lbl.Text = labelText .. ": " .. tostring(val)
-				if callback then
-					callback(val)
-				end
-			end)
-
-			return holder
-		end
-
-		function tabApi:AddInput(placeholderText, defaultText, callback)
-			local box = Instance.new("TextBox", page)
-			box.Size = UDim2.new(1, -4, 0, 32)
-			box.BackgroundColor3 = Color3.fromRGB(22, 21, 35)
-			box.TextColor3 = Color3.new(1, 1, 1)
-			box.PlaceholderText = placeholderText or ""
-			box.PlaceholderColor3 = Color3.fromRGB(145, 140, 170)
-			box.Text = defaultText or ""
-			box.Font = Enum.Font.GothamBold
-			box.TextSize = 11
-			box.ClearTextOnFocus = false
-			box.ZIndex = 13
-			Instance.new("UICorner", box).CornerRadius = UDim.new(0, 7)
-
-			box.FocusLost:Connect(function()
-				if callback then
-					callback(box.Text)
-				end
-			end)
-
-			return box
-		end
-
-		function tabApi:AddLogBox(height)
-			local boxFrame = Instance.new("ScrollingFrame", page)
-			boxFrame.Size = UDim2.new(1, -4, 0, height or 96)
-			boxFrame.BackgroundColor3 = Color3.fromRGB(18, 17, 29)
-			boxFrame.BorderSizePixel = 0
-			boxFrame.ScrollBarThickness = 3
-			boxFrame.CanvasSize = UDim2.fromOffset(0, height or 96)
-			boxFrame.ZIndex = 13
-			Instance.new("UICorner", boxFrame).CornerRadius = UDim.new(0, 7)
-
-			local logLbl = Instance.new("TextLabel", boxFrame)
-			logLbl.Size = UDim2.new(1, -8, 0, 20)
-			logLbl.Position = UDim2.fromOffset(4, 4)
-			logLbl.BackgroundTransparency = 1
-			logLbl.TextXAlignment = Enum.TextXAlignment.Left
-			logLbl.TextYAlignment = Enum.TextYAlignment.Top
-			logLbl.TextWrapped = true
-			logLbl.RichText = false
-			logLbl.TextColor3 = Color3.fromRGB(210, 205, 235)
-			logLbl.Font = Enum.Font.Code
-			logLbl.TextSize = 10
-			logLbl.Text = ""
-			logLbl.ZIndex = 14
-
-			local lines = {}
-			local function PushLog(msg)
-				table.insert(lines, tostring(msg))
-				if #lines > 35 then
-					table.remove(lines, 1)
-				end
-				local full = table.concat(lines, "\n")
-				logLbl.Text = full
-				local boundsY = math.max(height or 96, logLbl.TextBounds.Y + 12)
-				logLbl.Size = UDim2.new(1, -8, 0, boundsY)
-				boxFrame.CanvasSize = UDim2.fromOffset(0, boundsY)
-				boxFrame.CanvasPosition = Vector2.new(0, math.max(0, boxFrame.CanvasSize.Y.Offset - boxFrame.AbsoluteSize.Y))
-			end
-
-			return PushLog
-		end
-
-		return tabApi
-	end
-
-	function api:Destroy()
-		screenGui:Destroy()
-	end
-
-	return api
+    opts = opts or {}
+    local Accent = opts.Accent or Color3.fromRGB(235, 75, 155)
+    local AccentDark = opts.AccentDark or Color3.fromRGB(168, 52, 128)
+    local AccentLight = opts.AccentLight or Color3.fromRGB(255, 110, 190)
+    local folderName = opts.FolderName or "Gta6HubAssets"
+    local hubTitle = opts.Title or "GTA VI HUB"
+    local subTitle = opts.Subtitle or "MOBILE EDITION"
+    local bannerImage = EnsureAsset(folderName, opts.BannerFile or "banner.png", opts.BannerUrl, opts.BannerImage)
+    local orbImage = EnsureAsset(folderName, opts.OrbFile or "orb.png", opts.OrbUrl, opts.OrbImage)
+    local loadSoundId = EnsureAsset(folderName, opts.LoadSoundFile or "intro.mp3", opts.LoadSoundUrl, opts.LoadSoundId)
+    local clickSoundId = EnsureAsset(folderName, opts.ClickSoundFile or "click.mp3", opts.ClickSoundUrl, opts.ClickSoundId)
+    local showLoader = (opts.ShowLoader ~= false)
+    local loadSteps = opts.LoadSteps or {
+        "Initializing GTA VI style UI...",
+        "Loading mobile modules...",
+        "Mounting controls & logger...",
+        "Ready.",
+    }
+
+    local parent = GetUiParent()
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = opts.GuiName or "Gta6MobileHubLib"
+    screenGui.ResetOnSpawn = false
+    screenGui.IgnoreGuiInset = true
+    screenGui.Parent = parent
+
+    local clickSound = MakeSound(screenGui, clickSoundId, opts.ClickVolume or 0.45)
+    local function TriggerClickSound()
+        if not clickSound then return end
+        pcall(function() clickSound.TimePosition = 0; clickSound:Play() end)
+    end
+
+    local cleanup = {}
+    local destroyHooks = {}
+    local function TrackConn(c) if c then table.insert(cleanup, c) end; return c end
+
+    -- ==================== WIDGET REGISTRY (для Config) ====================
+    local widgetRegistry = {}
+    local function registerWidget(id, w)
+        local base = id; local i = 1
+        while widgetRegistry[id] do i = i + 1; id = base .. "#" .. i end
+        widgetRegistry[id] = w
+        return id
+    end
+
+    -- ==================== KEYBIND MANAGER ====================
+    local keybindWidgets = {}
+    local keybindListener = nil -- виджет, ожидающий нажатия клавиши
+    TrackConn(UserInputService.InputBegan:Connect(function(input, gp)
+        if gp then return end
+        if keybindListener then
+            if input.KeyCode ~= Enum.KeyCode.Unknown then
+                keybindListener._keybind = input.KeyCode
+                keybindListener:Refresh()
+                keybindListener = nil
+            end
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.Unknown then return end
+        for _, w in ipairs(keybindWidgets) do
+            if w._keybind == input.KeyCode then
+                w:Toggle()
+                break
+            end
+        end
+    end))
+
+    -- ==================== LOADER ====================
+    local loaderFrame = Instance.new("Frame")
+    loaderFrame.Name = "Gta6Loader"
+    loaderFrame.Size = UDim2.fromScale(1, 1)
+    loaderFrame.Position = UDim2.fromScale(0, 0)
+    loaderFrame.BackgroundColor3 = Color3.fromRGB(10, 9, 16)
+    loaderFrame.BorderSizePixel = 0
+    loaderFrame.ZIndex = 50
+    loaderFrame.Visible = showLoader
+    loaderFrame.Parent = screenGui
+
+    local loaderBgImg = Instance.new("ImageLabel", loaderFrame)
+    loaderBgImg.Size = UDim2.fromScale(1, 1)
+    loaderBgImg.BackgroundTransparency = 1
+    loaderBgImg.Image = bannerImage
+    loaderBgImg.ImageTransparency = 0.72
+    loaderBgImg.ScaleType = Enum.ScaleType.Crop
+    loaderBgImg.ZIndex = 51
+
+    local loaderGrad = Instance.new("UIGradient", loaderFrame)
+    loaderGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 12, 28)),
+        ColorSequenceKeypoint.new(0.55, Color3.fromRGB(11, 10, 18)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(36, 14, 32)),
+    })
+    loaderGrad.Rotation = 35
+
+    local glowBar = Instance.new("Frame", loaderFrame)
+    glowBar.Size = UDim2.new(0.7, 0, 0, 3)
+    glowBar.Position = UDim2.new(0.15, 0, 0.36, 0)
+    glowBar.BorderSizePixel = 0
+    glowBar.ZIndex = 52
+    local glowGrad = Instance.new("UIGradient", glowBar)
+    glowGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 85, 165)),
+        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(165, 95, 255)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 165, 75)),
+    })
+
+    local bigTitle = Instance.new("TextLabel", loaderFrame)
+    bigTitle.Size = UDim2.new(0.86, 0, 0, 54)
+    bigTitle.Position = UDim2.new(0.07, 0, 0.38, 6)
+    bigTitle.BackgroundTransparency = 1
+    bigTitle.Text = string.upper(hubTitle)
+    bigTitle.TextColor3 = Color3.new(1, 1, 1)
+    bigTitle.Font = Enum.Font.GothamBlack
+    bigTitle.TextScaled = true
+    bigTitle.ZIndex = 52
+
+    local bigSub = Instance.new("TextLabel", loaderFrame)
+    bigSub.Size = UDim2.new(0.86, 0, 0, 22)
+    bigSub.Position = UDim2.new(0.07, 0, 0.38, 62)
+    bigSub.BackgroundTransparency = 1
+    bigSub.Text = string.upper(subTitle)
+    bigSub.TextColor3 = Color3.fromRGB(255, 130, 190)
+    bigSub.Font = Enum.Font.GothamBold
+    bigSub.TextSize = 13
+    bigSub.ZIndex = 52
+
+    local statusLabel = Instance.new("TextLabel", loaderFrame)
+    statusLabel.Size = UDim2.new(0.8, 0, 0, 20)
+    statusLabel.Position = UDim2.new(0.1, 0, 0.64, 0)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Text = loadSteps[1] or "Loading..."
+    statusLabel.TextColor3 = Color3.fromRGB(215, 210, 230)
+    statusLabel.Font = Enum.Font.GothamMedium
+    statusLabel.TextSize = 12
+    statusLabel.ZIndex = 52
+
+    local barBg = Instance.new("Frame", loaderFrame)
+    barBg.Size = UDim2.new(0.76, 0, 0, 8)
+    barBg.Position = UDim2.new(0.12, 0, 0.68, 0)
+    barBg.BackgroundColor3 = Color3.fromRGB(32, 28, 46)
+    barBg.BorderSizePixel = 0
+    barBg.ZIndex = 52
+    Instance.new("UICorner", barBg).CornerRadius = UDim.new(1, 0)
+
+    local barFill = Instance.new("Frame", barBg)
+    barFill.Size = UDim2.new(0, 0, 1, 0)
+    barFill.BackgroundColor3 = Color3.new(1, 1, 1)
+    barFill.BorderSizePixel = 0
+    barFill.ZIndex = 53
+    Instance.new("UICorner", barFill).CornerRadius = UDim.new(1, 0)
+    local fillGrad = Instance.new("UIGradient", barFill)
+    fillGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 75, 160)),
+        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(155, 90, 255)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 175, 70)),
+    })
+
+    -- ==================== ORB ====================
+    local orbSize = IsTouch and 60 or 56
+    local orb = Instance.new("ImageButton")
+    orb.Name = "FloatingOrb"
+    orb.Size = UDim2.fromOffset(orbSize, orbSize)
+    orb.Position = UDim2.fromOffset(20, 130)
+    orb.BackgroundColor3 = Color3.fromRGB(24, 18, 36)
+    orb.Image = orbImage
+    orb.ScaleType = Enum.ScaleType.Crop
+    orb.Visible = false
+    orb.Active = true
+    orb.ZIndex = 20
+    orb.Parent = screenGui
+    Instance.new("UICorner", orb).CornerRadius = UDim.new(1, 0)
+    local orbStroke = Instance.new("UIStroke", orb)
+    orbStroke.Thickness = 2
+    orbStroke.Color = AccentLight
+    local orbText = Instance.new("TextLabel", orb)
+    orbText.Size = UDim2.fromScale(1, 1)
+    orbText.BackgroundTransparency = 1
+    orbText.Text = "VI"
+    orbText.TextColor3 = Color3.new(1, 1, 1)
+    orbText.Font = Enum.Font.GothamBlack
+    orbText.TextSize = 16
+    orbText.Visible = (orbImage == "")
+    orbText.ZIndex = 21
+
+    -- ==================== MAIN WINDOW ====================
+    local MAIN_W, MAIN_H = 260, 356
+    local main = Instance.new("Frame")
+    main.Name = "MainWindow"
+    main.Size = UDim2.fromOffset(MAIN_W, MAIN_H)
+    main.Position = UDim2.fromOffset(20, 105)
+    main.BackgroundColor3 = Color3.fromRGB(14, 13, 22)
+    main.BorderSizePixel = 0
+    main.ClipsDescendants = true
+    main.Active = true
+    main.Visible = not showLoader
+    main.ZIndex = 10
+    main.Parent = screenGui
+    Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+    local mainStroke = Instance.new("UIStroke", main)
+    mainStroke.Thickness = 1.6
+    mainStroke.Color = Accent
+    mainStroke.Transparency = 0.25
+
+    local topBanner = Instance.new("ImageLabel", main)
+    topBanner.Size = UDim2.new(1, 0, 0, 48)
+    topBanner.BackgroundColor3 = Color3.fromRGB(26, 18, 40)
+    topBanner.Image = bannerImage
+    topBanner.ScaleType = Enum.ScaleType.Crop
+    topBanner.BorderSizePixel = 0
+    topBanner.Active = true
+    topBanner.ZIndex = 11
+    local topGrad = Instance.new("UIGradient", topBanner)
+    topGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Accent),
+        ColorSequenceKeypoint.new(0.55, Color3.fromRGB(115, 65, 215)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 22, 36)),
+    })
+    topGrad.Rotation = 16
+
+    local titleLbl = Instance.new("TextLabel", topBanner)
+    titleLbl.Size = UDim2.new(1, -44, 1, 0)
+    titleLbl.Position = UDim2.fromOffset(12, 0)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = hubTitle
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.TextColor3 = Color3.new(1, 1, 1)
+    titleLbl.Font = Enum.Font.GothamBlack
+    titleLbl.TextSize = 13
+    titleLbl.ZIndex = 12
+
+    local closeBtn = Instance.new("TextButton", topBanner)
+    closeBtn.Size = UDim2.fromOffset(SZ.CloseS, SZ.CloseS)
+    closeBtn.Position = UDim2.new(1, SZ.CloseOffX, 0, SZ.CloseOffY)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(18, 16, 28)
+    closeBtn.BackgroundTransparency = 0.15
+    closeBtn.TextColor3 = Color3.new(1, 1, 1)
+    closeBtn.Text = "×"
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.TextSize = 16
+    closeBtn.ZIndex = 12
+    Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 7)
+
+    local tabBar = Instance.new("ScrollingFrame", main)
+    tabBar.Size = UDim2.new(1, -14, 0, SZ.TabBarH)
+    tabBar.Position = UDim2.fromOffset(7, 54)
+    tabBar.BackgroundTransparency = 1
+    tabBar.ScrollBarThickness = 0
+    tabBar.ScrollingDirection = Enum.ScrollingDirection.X
+    tabBar.CanvasSize = UDim2.fromOffset(0, SZ.TabBarH)
+    tabBar.ZIndex = 11
+    local tabLayout = Instance.new("UIListLayout", tabBar)
+    tabLayout.FillDirection = Enum.FillDirection.Horizontal
+    tabLayout.Padding = UDim.new(0, 5)
+    tabLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        tabBar.CanvasSize = UDim2.fromOffset(tabLayout.AbsoluteContentSize.X + 8, SZ.TabBarH)
+    end)
+
+    local pagesContainer = Instance.new("Frame", main)
+    pagesContainer.Size = UDim2.new(1, -14, 1, -(54 + SZ.TabBarH + 8))
+    pagesContainer.Position = UDim2.fromOffset(7, 54 + SZ.TabBarH + 8)
+    pagesContainer.BackgroundTransparency = 1
+    pagesContainer.ZIndex = 11
+
+    local tabs = {}
+    local activeTabName = nil
+    local function SelectTab(name)
+        activeTabName = name
+        for k, data in pairs(tabs) do
+            local selected = (k == name)
+            data.Page.Visible = selected
+            TweenObj(data.Button, {
+                BackgroundColor3 = selected and Color3.fromRGB(220, 68, 150) or Color3.fromRGB(27, 25, 42)
+            }, 0.16)
+            if data.Stroke then
+                TweenObj(data.Stroke, {
+                    Color = selected and AccentLight or Color3.fromRGB(65, 60, 95)
+                }, 0.16)
+            end
+        end
+    end
+
+    -- ==================== DRAG / SLIDER ====================
+    local dragState = { active = false, startPos = nil, startUIPos = nil, target = nil, moved = false, source = nil }
+    local sliders = { active = nil }
+    TrackConn(UserInputService.InputChanged:Connect(function(c)
+        if dragState.active then
+            if c.UserInputType == Enum.UserInputType.MouseMovement or c.UserInputType == Enum.UserInputType.Touch then
+                local delta = c.Position - dragState.startPos
+                if delta.Magnitude > 8 then dragState.moved = true end
+                local newX = dragState.startUIPos.X.Offset + delta.X
+                local newY = dragState.startUIPos.Y.Offset + delta.Y
+                local vp = workspace.CurrentCamera.ViewportSize
+                local size = dragState.target.AbsoluteSize
+                newX = Clamp(newX, 0, math.max(0, vp.X - size.X))
+                newY = Clamp(newY, 0, math.max(0, vp.Y - size.Y))
+                dragState.target.Position = UDim2.new(0, newX, 0, newY)
+            end
+        end
+        if sliders.active then
+            if c.UserInputType == Enum.UserInputType.MouseMovement or c.UserInputType == Enum.UserInputType.Touch then
+                sliders.active.Update(c.Position.X)
+            end
+        end
+    end))
+    TrackConn(UserInputService.InputEnded:Connect(function(e)
+        if e.UserInputType == Enum.UserInputType.MouseButton1 or e.UserInputType == Enum.UserInputType.Touch then
+            dragState.active = false
+            sliders.active = nil
+        end
+    end))
+
+    if IsKeyboard then
+        TrackConn(UserInputService.InputBegan:Connect(function(input, gp)
+            if gp then return end
+            if input.KeyCode == Enum.KeyCode.RightControl then
+                screenGui.Enabled = not screenGui.Enabled
+            end
+        end))
+    end
+
+    topBanner.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        if input.Target == closeBtn or (input.Target and input.Target:IsDescendantOf(closeBtn)) then return end
+        dragState.active = true
+        dragState.startPos = input.Position
+        dragState.startUIPos = main.Position
+        dragState.target = main
+        dragState.moved = false
+        dragState.source = topBanner
+    end)
+    orb.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        dragState.active = true
+        dragState.startPos = input.Position
+        dragState.startUIPos = orb.Position
+        dragState.target = orb
+        dragState.moved = false
+        dragState.source = orb
+    end)
+
+    closeBtn.MouseButton1Click:Connect(function()
+        TriggerClickSound()
+        TweenObj(closeBtn, { Rotation = 90 }, 0.14)
+        local tw = TweenObj(main, { Size = UDim2.fromOffset(MAIN_W, 0) }, 0.18)
+        if tw then
+            tw.Completed:Connect(function()
+                main.Visible = false
+                main.Size = UDim2.fromOffset(MAIN_W, MAIN_H)
+                closeBtn.Rotation = 0
+                local vp = workspace.CurrentCamera.ViewportSize
+                local ox = Clamp(main.Position.X.Offset, 0, math.max(0, vp.X - orbSize))
+                local oy = Clamp(main.Position.Y.Offset, 0, math.max(0, vp.Y - orbSize))
+                orb.Position = UDim2.fromOffset(ox, oy)
+                orb.Size = UDim2.fromOffset(12, 12)
+                orb.Visible = true
+                TweenObj(orb, { Size = UDim2.fromOffset(orbSize, orbSize) }, 0.18, Enum.EasingStyle.Back)
+            end)
+        end
+    end)
+
+    orb.MouseButton1Click:Connect(function()
+        if dragState.moved and dragState.source == orb then dragState.moved = false; return end
+        TriggerClickSound()
+        local tw = TweenObj(orb, { Size = UDim2.fromOffset(12, 12) }, 0.14)
+        if tw then
+            tw.Completed:Connect(function()
+                orb.Visible = false
+                orb.Size = UDim2.fromOffset(orbSize, orbSize)
+                local vp = workspace.CurrentCamera.ViewportSize
+                local mx = Clamp(orb.Position.X.Offset, 0, math.max(0, vp.X - MAIN_W))
+                local my = Clamp(orb.Position.Y.Offset, 0, math.max(0, vp.Y - MAIN_H))
+                main.Position = UDim2.fromOffset(mx, my)
+                main.Size = UDim2.fromOffset(MAIN_W, 0)
+                main.Visible = true
+                TweenObj(main, { Size = UDim2.fromOffset(MAIN_W, MAIN_H) }, 0.24, Enum.EasingStyle.Back)
+            end)
+        end
+    end)
+
+    -- ==================== LOADER RUN ====================
+    task.spawn(function()
+        local introSound = nil
+        if showLoader then
+            introSound = MakeSound(screenGui, loadSoundId, opts.LoadVolume or 0.7)
+            if introSound then pcall(function() introSound:Play() end) end
+            local total = #loadSteps
+            for i, stepText in ipairs(loadSteps) do
+                statusLabel.Text = stepText
+                local pct = math.clamp(i / math.max(total, 1), 0, 1)
+                local barTw = TweenObj(barFill, { Size = UDim2.new(pct, 0, 1, 0) }, 0.35, Enum.EasingStyle.Sine)
+                if barTw then barTw.Completed:Wait() end
+                task.wait(0.16)
+            end
+            local fadeTw = TweenObj(loaderFrame, { BackgroundTransparency = 1 }, 0.3, Enum.EasingStyle.Sine)
+            TweenObj(loaderBgImg, { ImageTransparency = 1 }, 0.25)
+            TweenObj(bigTitle, { TextTransparency = 1 }, 0.22)
+            TweenObj(bigSub, { TextTransparency = 1 }, 0.22)
+            TweenObj(statusLabel, { TextTransparency = 1 }, 0.22)
+            TweenObj(barBg, { BackgroundTransparency = 1 }, 0.22)
+            TweenObj(barFill, { BackgroundTransparency = 1 }, 0.22)
+            TweenObj(glowBar, { BackgroundTransparency = 1 }, 0.22)
+            if fadeTw then fadeTw.Completed:Wait() end
+            loaderFrame.Visible = false
+            if introSound then
+                task.delay(2, function() pcall(function() introSound:Destroy() end) end)
+            end
+        end
+        main.Size = UDim2.fromOffset(MAIN_W, 24)
+        main.Visible = true
+        TweenObj(main, { Size = UDim2.fromOffset(MAIN_W, MAIN_H) }, 0.26, Enum.EasingStyle.Back)
+    end)
+
+    -- ==================== NOTIFICATIONS ====================
+    local notifyContainer = Instance.new("Frame", screenGui)
+    notifyContainer.Name = "NotifyContainer"
+    notifyContainer.Size = UDim2.new(0, 260, 1, -20)
+    notifyContainer.Position = UDim2.new(1, -270, 0, 10)
+    notifyContainer.BackgroundTransparency = 1
+    notifyContainer.ZIndex = 100
+    local notifyLayout = Instance.new("UIListLayout", notifyContainer)
+    notifyLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+    notifyLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+    notifyLayout.Padding = UDim.new(0, 6)
+    notifyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+    local function Notify(titleText, messageText, duration)
+        duration = duration or 3
+        local toast = Instance.new("Frame", notifyContainer)
+        toast.Size = UDim2.new(1, 0, 0, 56)
+        toast.BackgroundColor3 = Color3.fromRGB(20, 18, 32)
+        toast.BorderSizePixel = 0
+        toast.ZIndex = 101
+        toast.BackgroundTransparency = 1
+        Instance.new("UICorner", toast).CornerRadius = UDim.new(0, 8)
+
+        local stroke = Instance.new("UIStroke", toast)
+        stroke.Color = Accent
+        stroke.Thickness = 1.5
+        stroke.Transparency = 1
+
+        local bar = Instance.new("Frame", toast)
+        bar.Size = UDim2.new(0, 3, 1, -12)
+        bar.Position = UDim2.fromOffset(0, 6)
+        bar.BackgroundColor3 = Accent
+        bar.BorderSizePixel = 0
+        bar.BackgroundTransparency = 1
+        bar.ZIndex = 102
+        Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+        local ttl = Instance.new("TextLabel", toast)
+        ttl.Size = UDim2.new(1, -18, 0, 20)
+        ttl.Position = UDim2.fromOffset(12, 4)
+        ttl.BackgroundTransparency = 1
+        ttl.TextXAlignment = Enum.TextXAlignment.Left
+        ttl.Text = tostring(titleText or "")
+        ttl.TextColor3 = Color3.new(1, 1, 1)
+        ttl.Font = Enum.Font.GothamBold
+        ttl.TextSize = 12
+        ttl.TextTransparency = 1
+        ttl.ZIndex = 102
+
+        local msg = Instance.new("TextLabel", toast)
+        msg.Size = UDim2.new(1, -18, 0, 26)
+        msg.Position = UDim2.fromOffset(12, 24)
+        msg.BackgroundTransparency = 1
+        msg.TextXAlignment = Enum.TextXAlignment.Left
+        msg.TextYAlignment = Enum.TextYAlignment.Top
+        msg.TextWrapped = true
+        msg.Text = tostring(messageText or "")
+        msg.TextColor3 = Color3.fromRGB(200, 195, 220)
+        msg.Font = Enum.Font.Gotham
+        msg.TextSize = 11
+        msg.TextTransparency = 1
+        msg.ZIndex = 102
+
+        TweenObj(toast, { BackgroundTransparency = 0.1 }, 0.2)
+        TweenObj(bar, { BackgroundTransparency = 0 }, 0.2)
+        TweenObj(stroke, { Transparency = 0.4 }, 0.2)
+        TweenObj(ttl, { TextTransparency = 0 }, 0.2)
+        TweenObj(msg, { TextTransparency = 0 }, 0.2)
+
+        task.delay(duration, function()
+            TweenObj(toast, { BackgroundTransparency = 1 }, 0.25)
+            TweenObj(bar, { BackgroundTransparency = 1 }, 0.25)
+            TweenObj(stroke, { Transparency = 1 }, 0.25)
+            TweenObj(ttl, { TextTransparency = 1 }, 0.25)
+            TweenObj(msg, { TextTransparency = 1 }, 0.25)
+            task.delay(0.3, function() toast:Destroy() end)
+        end)
+        return toast
+    end
+
+    -- ==================== CONFIRM DIALOG ====================
+    local function Confirm(titleText, messageText, onYes, onNo)
+        local backdrop = Instance.new("Frame", screenGui)
+        backdrop.Size = UDim2.fromScale(1, 1)
+        backdrop.BackgroundColor3 = Color3.new(0, 0, 0)
+        backdrop.BackgroundTransparency = 1
+        backdrop.BorderSizePixel = 0
+        backdrop.ZIndex = 200
+
+        local box = Instance.new("Frame", backdrop)
+        box.Size = UDim2.fromOffset(260, 140)
+        box.Position = UDim2.new(0.5, -130, 0.5, -70)
+        box.BackgroundColor3 = Color3.fromRGB(18, 16, 28)
+        box.BorderSizePixel = 0
+        box.ZIndex = 201
+        Instance.new("UICorner", box).CornerRadius = UDim.new(0, 12)
+        local stroke = Instance.new("UIStroke", box)
+        stroke.Color = Accent; stroke.Thickness = 1.5; stroke.Transparency = 0.25
+
+        local ttl = Instance.new("TextLabel", box)
+        ttl.Size = UDim2.new(1, -20, 0, 24)
+        ttl.Position = UDim2.fromOffset(10, 10)
+        ttl.BackgroundTransparency = 1
+        ttl.Text = titleText or "Confirm"
+        ttl.TextXAlignment = Enum.TextXAlignment.Left
+        ttl.TextColor3 = Color3.new(1, 1, 1)
+        ttl.Font = Enum.Font.GothamBold
+        ttl.TextSize = 14
+        ttl.ZIndex = 202
+
+        local msg = Instance.new("TextLabel", box)
+        msg.Size = UDim2.new(1, -20, 0, 50)
+        msg.Position = UDim2.fromOffset(10, 34)
+        msg.BackgroundTransparency = 1
+        msg.Text = messageText or ""
+        msg.TextXAlignment = Enum.TextXAlignment.Left
+        msg.TextYAlignment = Enum.TextYAlignment.Top
+        msg.TextWrapped = true
+        msg.TextColor3 = Color3.fromRGB(200, 195, 220)
+        msg.Font = Enum.Font.Gotham
+        msg.TextSize = 12
+        msg.ZIndex = 202
+
+        local yesBtn = Instance.new("TextButton", box)
+        yesBtn.Size = UDim2.new(0.5, -14, 0, SZ.ButtonH)
+        yesBtn.Position = UDim2.new(0, 10, 1, -(SZ.ButtonH + 10))
+        yesBtn.BackgroundColor3 = AccentDark
+        yesBtn.TextColor3 = Color3.new(1, 1, 1)
+        yesBtn.Text = "Yes"
+        yesBtn.Font = Enum.Font.GothamBold
+        yesBtn.TextSize = 13
+        yesBtn.ZIndex = 202
+        Instance.new("UICorner", yesBtn).CornerRadius = UDim.new(0, 7)
+
+        local noBtn = Instance.new("TextButton", box)
+        noBtn.Size = UDim2.new(0.5, -14, 0, SZ.ButtonH)
+        noBtn.Position = UDim2.new(0.5, 4, 1, -(SZ.ButtonH + 10))
+        noBtn.BackgroundColor3 = Color3.fromRGB(34, 30, 54)
+        noBtn.TextColor3 = Color3.new(1, 1, 1)
+        noBtn.Text = "No"
+        noBtn.Font = Enum.Font.GothamBold
+        noBtn.TextSize = 13
+        noBtn.ZIndex = 202
+        Instance.new("UICorner", noBtn).CornerRadius = UDim.new(0, 7)
+
+        TweenObj(backdrop, { BackgroundTransparency = 0.5 }, 0.15)
+        local function Close()
+            TweenObj(backdrop, { BackgroundTransparency = 1 }, 0.15)
+            task.delay(0.2, function() backdrop:Destroy() end)
+        end
+        yesBtn.MouseButton1Click:Connect(function()
+            TriggerClickSound(); Close()
+            if onYes then task.spawn(onYes) end
+        end)
+        noBtn.MouseButton1Click:Connect(function()
+            TriggerClickSound(); Close()
+            if onNo then task.spawn(onNo) end
+        end)
+        return backdrop
+    end
+
+    -- ==================== WIDGET FACTORY ====================
+    local function makeWidget(inst, meta)
+        local w = {
+            Instance = inst,
+            _meta = meta,
+            _keybind = nil,
+            _value = meta.value,
+            _label = meta.label,
+            _type = meta.type,
+        }
+        function w:Refresh()
+            if self._type == "toggle" then
+                local onOff = self._value and "ON" or "OFF"
+                local kb = self._keybind and (" [" .. self._keybind.Name .. "]") or ""
+                self.Instance.Text = self._label .. kb .. ": " .. onOff
+            elseif self._type == "dropdown" then
+                local kb = self._keybind and (" [" .. self._keybind.Name .. "]") or ""
+                self.Instance.Text = self._label .. kb .. ": " .. tostring(self._value)
+            end
+        end
+        function w:GetValue() return self._value end
+        function w:SetValue(v, silent)
+            if self._type == "toggle" then
+                self._value = v and true or false
+                local onOff = self._value and "ON" or "OFF"
+                self.Instance.Text = self._label .. (self._keybind and (" [" .. self._keybind.Name .. "]") or "") .. ": " .. onOff
+                TweenObj(self.Instance, {
+                    BackgroundColor3 = self._value and AccentDark or Color3.fromRGB(26, 25, 40)
+                }, 0.16)
+                if not silent and self._meta.callback then self._meta.callback(self._value) end
+            elseif self._type == "dropdown" then
+                local options = self._meta.options or {}
+                for i, o in ipairs(options) do
+                    if o == v then
+                        self._value = v
+                        self._meta.index = i
+                        self.Instance.Text = self._label .. (self._keybind and (" [" .. self._keybind.Name .. "]") or "") .. ": " .. tostring(v)
+                        if not silent and self._meta.callback then self._meta.callback(self._value) end
+                        break
+                    end
+                end
+            elseif self._type == "slider" then
+                local mn, mx = self._meta.min, self._meta.max
+                self._value = Clamp(v, mn, mx)
+                local r = (mx > mn) and ((self._value - mn) / (mx - mn)) or 0
+                self._meta.fill.Size = UDim2.new(r, 0, 1, 0)
+                self._meta.label2.Text = self._label .. ": " .. tostring(self._value)
+                if not silent and self._meta.callback then self._meta.callback(self._value) end
+            end
+        end
+        function w:SetKeybind(k)
+            if k == nil then
+                -- enter listen mode
+                keybindListener = self
+                if self._type == "toggle" or self._type == "dropdown" then
+                    local old = self.Instance.Text
+                    self.Instance.Text = self._label .. ": [press key...]"
+                    task.delay(5, function()
+                        if keybindListener == self then keybindListener = nil; self:Refresh() end
+                    end)
+                end
+                return self
+            end
+            local kc = toKeyCode(k)
+            if kc then
+                self._keybind = kc
+                if not table.find(keybindWidgets, self) then table.insert(keybindWidgets, self) end
+                self:Refresh()
+            end
+            return self
+        end
+        function w:Toggle()
+            if self._type == "toggle" then
+                self:SetValue(not self._value)
+                TriggerClickSound()
+            end
+        end
+        if meta.id then registerWidget(meta.id, w) end
+        return w
+    end
+
+    -- ==================== API ====================
+    local api = {}
+    local tabCounter = 0
+
+    function api:PlayMediaSound(urlOrId, fileName, volume)
+        local id = EnsureAsset(folderName, fileName or "custom.mp3", urlOrId, urlOrId)
+        local s = MakeSound(screenGui, id, volume or 0.7)
+        if s then pcall(function() s:Play() end); s.Ended:Connect(function() s:Destroy() end) end
+    end
+
+    function api:Notify(titleText, messageText, duration) return Notify(titleText, messageText, duration) end
+    function api:Confirm(titleText, messageText, onYes, onNo) return Confirm(titleText, messageText, onYes, onNo) end
+    function api:OnDestroy(fn) if type(fn) == "function" then table.insert(destroyHooks, fn) end end
+
+    -- ------- CONFIG / PROFILES -------
+    local CONFIG_DIR = opts.ConfigFolder or "Gta6HubConfigs"
+    function api:CreateConfig(name)
+        name = name or "default"
+        if HasFn("makefolder") then CallEnv("makefolder", CONFIG_DIR) end
+        local cfg = {}
+        local function path() return CONFIG_DIR .. "/" .. name .. ".json" end
+        function cfg:Save()
+            if not HasFn("writefile") then return false end
+            local data = {}
+            for id, w in pairs(widgetRegistry) do
+                if w.GetValue then data[id] = w:GetValue() end
+            end
+            local ok = CallEnv("writefile", path(), HttpService:JSONEncode(data))
+            return ok
+        end
+        function cfg:Load()
+            if not HasFn("readfile") or not HasFn("isfile") then return false end
+            local ok, exists = CallEnv("isfile", path())
+            if not (ok and exists) then return false end
+            local okR, raw = CallEnv("readfile", path())
+            if not okR or not raw then return false end
+            local okD, data = pcall(function() return HttpService:JSONDecode(raw) end)
+            if not okD or type(data) ~= "table" then return false end
+            for id, v in pairs(data) do
+                local w = widgetRegistry[id]
+                if w and w.SetValue then w:SetValue(v, true) end
+            end
+            return true
+        end
+        function cfg:Delete()
+            if HasFn("delfile") then CallEnv("delfile", path()) end
+        end
+        return cfg
+    end
+
+    function api:AddTab(name)
+        tabCounter = tabCounter + 1
+        local btn = Instance.new("TextButton", tabBar)
+        btn.Size = UDim2.new(0, SZ.TabW, 1, 0)
+        btn.BackgroundColor3 = Color3.fromRGB(27, 25, 42)
+        btn.TextColor3 = Color3.new(1, 1, 1)
+        btn.Font = Enum.Font.GothamBold
+        btn.TextSize = SZ.TabFont
+        btn.Text = name
+        btn.ZIndex = 12
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+        local btnStroke = Instance.new("UIStroke", btn)
+        btnStroke.Thickness = 1
+        btnStroke.Color = Color3.fromRGB(65, 60, 95)
+        btnStroke.Transparency = 0.4
+
+        local page = Instance.new("ScrollingFrame", pagesContainer)
+        page.Name = name .. "Page"
+        page.Size = UDim2.fromScale(1, 1)
+        page.BackgroundTransparency = 1
+        page.ScrollBarThickness = 3
+        page.CanvasSize = UDim2.fromOffset(0, 360)
+        page.Visible = false
+        page.ZIndex = 12
+
+        local list = Instance.new("UIListLayout", page)
+        list.Padding = UDim.new(0, 6)
+        list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+            page.CanvasSize = UDim2.fromOffset(0, list.AbsoluteContentSize.Y + 12)
+        end)
+
+        tabs[name] = { Button = btn, Page = page, Stroke = btnStroke }
+        btn.MouseButton1Click:Connect(function() TriggerClickSound(); SelectTab(name) end)
+        if not activeTabName then SelectTab(name) end
+
+        local tabApi = {}
+        local function idOf(label) return name .. "/" .. tostring(label or "anon") end
+
+        function tabApi:AddSection(titleText)
+            local holder = Instance.new("Frame", page)
+            holder.Size = UDim2.new(1, -4, 0, 22)
+            holder.BackgroundTransparency = 1
+            holder.ZIndex = 13
+            local lbl = Instance.new("TextLabel", holder)
+            lbl.Size = UDim2.new(1, 0, 1, 0)
+            lbl.BackgroundTransparency = 1
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.Text = string.upper(tostring(titleText or ""))
+            lbl.TextColor3 = AccentLight
+            lbl.Font = Enum.Font.GothamBlack
+            lbl.TextSize = 11
+            lbl.ZIndex = 14
+            local line = Instance.new("Frame", holder)
+            line.Size = UDim2.new(1, 0, 0, 1)
+            line.Position = UDim2.new(0, 0, 1, -1)
+            line.BackgroundColor3 = Color3.fromRGB(65, 60, 95)
+            line.BackgroundTransparency = 0.5
+            line.BorderSizePixel = 0
+            line.ZIndex = 14
+            return holder
+        end
+
+        function tabApi:AddLabel(text, color)
+            local lbl = Instance.new("TextLabel", page)
+            lbl.Size = UDim2.new(1, -4, 0, 20)
+            lbl.BackgroundTransparency = 1
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.Text = tostring(text or "")
+            lbl.TextColor3 = color or Color3.fromRGB(200, 195, 220)
+            lbl.Font = Enum.Font.GothamMedium
+            lbl.TextSize = 11
+            lbl.ZIndex = 13
+            return lbl
+        end
+
+        function tabApi:AddToggle(labelText, defaultState, callback)
+            local state = (defaultState == true)
+            local row = Instance.new("TextButton", page)
+            row.Size = UDim2.new(1, -4, 0, SZ.ButtonH)
+            row.BackgroundColor3 = state and AccentDark or Color3.fromRGB(26, 25, 40)
+            row.TextColor3 = Color3.new(1, 1, 1)
+            row.Font = Enum.Font.GothamBold
+            row.TextSize = SZ.ToggleFont
+            row.Text = labelText .. ": " .. (state and "ON" or "OFF")
+            row.ZIndex = 13
+            Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+            local stroke = Instance.new("UIStroke", row)
+            stroke.Thickness = 1
+            stroke.Color = state and AccentLight or Color3.fromRGB(65, 60, 95)
+            stroke.Transparency = 0.3
+
+            local w
+            w = makeWidget(row, {
+                type = "toggle", label = labelText, value = state, callback = callback, id = idOf(labelText)
+            })
+
+            row.MouseButton1Click:Connect(function()
+                TriggerClickSound()
+                w:SetValue(not w._value)
+            end)
+            return w
+        end
+
+        function tabApi:AddButton(labelText, callback)
+            local btnItem = Instance.new("TextButton", page)
+            btnItem.Size = UDim2.new(1, -4, 0, SZ.ButtonH)
+            btnItem.BackgroundColor3 = Color3.fromRGB(34, 30, 54)
+            btnItem.TextColor3 = Color3.new(1, 1, 1)
+            btnItem.Font = Enum.Font.GothamBold
+            btnItem.TextSize = SZ.ToggleFont
+            btnItem.Text = labelText
+            btnItem.ZIndex = 13
+            Instance.new("UICorner", btnItem).CornerRadius = UDim.new(0, 7)
+            btnItem.MouseButton1Click:Connect(function()
+                TriggerClickSound()
+                TweenObj(btnItem, { BackgroundColor3 = Accent }, 0.08)
+                task.delay(0.1, function()
+                    TweenObj(btnItem, { BackgroundColor3 = Color3.fromRGB(34, 30, 54) }, 0.16)
+                end)
+                if callback then callback() end
+            end)
+            return btnItem
+        end
+
+        function tabApi:AddDropdown(labelText, options, defaultOption, callback)
+            options = options or {}
+            local idx = 1
+            for i, v in ipairs(options) do if v == defaultOption then idx = i; break end end
+            local current = options[idx] or ""
+
+            local ddBtn = Instance.new("TextButton", page)
+            ddBtn.Size = UDim2.new(1, -4, 0, SZ.ButtonH)
+            ddBtn.BackgroundColor3 = Color3.fromRGB(29, 27, 46)
+            ddBtn.TextColor3 = Color3.new(1, 1, 1)
+            ddBtn.Font = Enum.Font.GothamBold
+            ddBtn.TextSize = SZ.ToggleFont
+            ddBtn.Text = labelText .. ": " .. tostring(current)
+            ddBtn.ZIndex = 13
+            Instance.new("UICorner", ddBtn).CornerRadius = UDim.new(0, 7)
+
+            local w
+            w = makeWidget(ddBtn, {
+                type = "dropdown", label = labelText, value = current,
+                options = options, index = idx, callback = callback, id = idOf(labelText)
+            })
+
+            ddBtn.MouseButton1Click:Connect(function()
+                TriggerClickSound()
+                if #options == 0 then return end
+                idx = idx + 1
+                if idx > #options then idx = 1 end
+                w._meta.index = idx
+                w._value = options[idx]
+                w:Refresh()
+                TweenObj(ddBtn, { BackgroundColor3 = Color3.fromRGB(120, 52, 175) }, 0.1)
+                task.delay(0.12, function()
+                    TweenObj(ddBtn, { BackgroundColor3 = Color3.fromRGB(29, 27, 46) }, 0.14)
+                end)
+                if callback then callback(w._value) end
+            end)
+            return w
+        end
+
+        function tabApi:AddMultiDropdown(labelText, options, defaultSelected, callback)
+            options = options or {}
+            local selected = {}
+            if type(defaultSelected) == "table" then
+                for _, v in ipairs(defaultSelected) do selected[v] = true end
+            end
+            local holder = Instance.new("Frame", page)
+            holder.Size = UDim2.new(1, -4, 0, SZ.ButtonH + 4)
+            holder.BackgroundColor3 = Color3.fromRGB(29, 27, 46)
+            holder.BorderSizePixel = 0
+            holder.ZIndex = 13
+            Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 7)
+            local btn = Instance.new("TextButton", holder)
+            btn.Size = UDim2.fromScale(1, 1)
+            btn.BackgroundTransparency = 1
+            btn.Text = labelText .. " ▾"
+            btn.TextColor3 = Color3.new(1, 1, 1)
+            btn.Font = Enum.Font.GothamBold
+            btn.TextSize = SZ.ToggleFont
+            btn.TextXAlignment = Enum.TextXAlignment.Left
+            btn.ZIndex = 14
+            btn.Position = UDim2.fromOffset(8, 0)
+            btn.Size = UDim2.new(1, -16, 1, 0)
+
+            local panel = Instance.new("Frame", page)
+            panel.Size = UDim2.new(1, -4, 0, 0)
+            panel.BackgroundColor3 = Color3.fromRGB(22, 20, 34)
+            panel.BorderSizePixel = 0
+            panel.ZIndex = 13
+            panel.Visible = false
+            panel.ClipsDescendants = true
+            Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 7)
+            local panelList = Instance.new("UIListLayout", panel)
+            panelList.Padding = UDim.new(0, 3)
+
+            local rows = {}
+            for _, opt in ipairs(options) do
+                local r = Instance.new("TextButton", panel)
+                r.Size = UDim2.new(1, -8, 0, 30)
+                r.Position = UDim2.new(0, 4, 0, 0)
+                r.BackgroundColor3 = selected[opt] and AccentDark or Color3.fromRGB(30, 28, 44)
+                r.TextColor3 = Color3.new(1, 1, 1)
+                r.Font = Enum.Font.GothamMedium
+                r.TextSize = 12
+                r.Text = (selected[opt] and "✓ " or "  ") .. tostring(opt)
+                r.TextXAlignment = Enum.TextXAlignment.Left
+                r.ZIndex = 14
+                Instance.new("UICorner", r).CornerRadius = UDim.new(0, 5)
+                r.MouseButton1Click:Connect(function()
+                    TriggerClickSound()
+                    selected[opt] = not selected[opt]
+                    r.Text = (selected[opt] and "✓ " or "  ") .. tostring(opt)
+                    TweenObj(r, {
+                        BackgroundColor3 = selected[opt] and AccentDark or Color3.fromRGB(30, 28, 44)
+                    }, 0.12)
+                    if callback then
+                        local arr = {}
+                        for _, o in ipairs(options) do if selected[o] then table.insert(arr, o) end end
+                        callback(arr)
+                    end
+                end)
+                table.insert(rows, r)
+            end
+
+            local open = false
+            btn.MouseButton1Click:Connect(function()
+                TriggerClickSound()
+                open = not open
+                if open then
+                    panel.Visible = true
+                    local h = #options * 33 + 8
+                    TweenObj(panel, { Size = UDim2.new(1, -4, 0, h) }, 0.18)
+                else
+                    TweenObj(panel, { Size = UDim2.new(1, -4, 0, 0) }, 0.15)
+                    task.delay(0.2, function() panel.Visible = false end)
+                end
+            end)
+
+            local w = {
+                Instance = holder,
+                _type = "multidropdown",
+                _getSelected = function()
+                    local arr = {}
+                    for _, o in ipairs(options) do if selected[o] then table.insert(arr, o) end end
+                    return arr
+                end,
+                _setSelected = function(arr)
+                    selected = {}
+                    for _, v in ipairs(arr or {}) do selected[v] = true end
+                    for _, r in ipairs(rows) do
+                        local opt = r.Text:sub(3)
+                        r.Text = (selected[opt] and "✓ " or "  ") .. tostring(opt)
+                        TweenObj(r, { BackgroundColor3 = selected[opt] and AccentDark or Color3.fromRGB(30, 28, 44) }, 0.1)
+                    end
+                end,
+            }
+            registerWidget(idOf(labelText), w)
+            return w
+        end
+
+        function tabApi:AddSlider(labelText, minVal, maxVal, defaultVal, callback)
+            minVal = minVal or 0; maxVal = maxVal or 100
+            local val = math.clamp(defaultVal or minVal, minVal, maxVal)
+            local holder = Instance.new("Frame", page)
+            holder.Size = UDim2.new(1, -4, 0, SZ.SliderH)
+            holder.BackgroundColor3 = Color3.fromRGB(24, 23, 38)
+            holder.BorderSizePixel = 0
+            holder.ZIndex = 13
+            Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 7)
+            local lbl = Instance.new("TextLabel", holder)
+            lbl.Size = UDim2.new(1, -12, 0, 18)
+            lbl.Position = UDim2.fromOffset(6, 3)
+            lbl.BackgroundTransparency = 1
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.TextColor3 = Color3.new(1, 1, 1)
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = SZ.LabelFont
+            lbl.Text = labelText .. ": " .. tostring(val)
+            lbl.ZIndex = 14
+            local track = Instance.new("Frame", holder)
+            track.Size = UDim2.new(1, -12, 0, 14)
+            track.Position = UDim2.fromOffset(6, SZ.SliderH - 20)
+            track.BackgroundColor3 = Color3.fromRGB(44, 40, 68)
+            track.BorderSizePixel = 0
+            track.ZIndex = 14
+            Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+            local fill = Instance.new("Frame", track)
+            local ratio = (maxVal > minVal) and ((val - minVal) / (maxVal - minVal)) or 0
+            fill.Size = UDim2.new(ratio, 0, 1, 0)
+            fill.BackgroundColor3 = Accent
+            fill.BorderSizePixel = 0
+            fill.ZIndex = 15
+            Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+            local w = makeWidget(lbl, {
+                type = "slider", label = labelText, value = val,
+                min = minVal, max = maxVal, fill = fill, label2 = lbl,
+                callback = callback, id = idOf(labelText)
+            })
+
+            local function UpdateFromX(x)
+                local tx = track.AbsolutePosition.X
+                local tw = track.AbsoluteSize.X
+                if tw <= 0 then return end
+                local rel = math.clamp((x - tx) / tw, 0, 1)
+                w:SetValue(math.floor(minVal + rel * (maxVal - minVal) + 0.5))
+            end
+
+            track.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                    TriggerClickSound()
+                    sliders.active = { Update = UpdateFromX }
+                    UpdateFromX(input.Position.X)
+                end
+            end)
+            return w
+        end
+
+        function tabApi:AddProgressBar(labelText, maxValue)
+            maxValue = maxValue or 100
+            local holder = Instance.new("Frame", page)
+            holder.Size = UDim2.new(1, -4, 0, 40)
+            holder.BackgroundColor3 = Color3.fromRGB(24, 23, 38)
+            holder.BorderSizePixel = 0
+            holder.ZIndex = 13
+            Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 7)
+            local lbl = Instance.new("TextLabel", holder)
+            lbl.Size = UDim2.new(1, -12, 0, 18)
+            lbl.Position = UDim2.fromOffset(6, 3)
+            lbl.BackgroundTransparency = 1
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.TextColor3 = Color3.new(1, 1, 1)
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = SZ.LabelFont
+            lbl.Text = labelText .. ": 0/" .. maxValue
+            lbl.ZIndex = 14
+            local track = Instance.new("Frame", holder)
+            track.Size = UDim2.new(1, -12, 0, 10)
+            track.Position = UDim2.fromOffset(6, 24)
+            track.BackgroundColor3 = Color3.fromRGB(44, 40, 68)
+            track.BorderSizePixel = 0
+            track.ZIndex = 14
+            Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+            local fill = Instance.new("Frame", track)
+            fill.Size = UDim2.new(0, 0, 1, 0)
+            fill.BackgroundColor3 = Accent
+            fill.BorderSizePixel = 0
+            fill.ZIndex = 15
+            Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+            local pb = {}
+            function pb:Set(v)
+                v = math.clamp(v, 0, maxValue)
+                fill.Size = UDim2.new(v / maxValue, 0, 1, 0)
+                lbl.Text = labelText .. ": " .. tostring(math.floor(v)) .. "/" .. maxValue
+            end
+            function pb:SetMax(mx) maxValue = mx; lbl.Text = labelText .. ": 0/" .. maxValue end
+            return pb
+        end
+
+        function tabApi:AddInput(placeholderText, defaultText, callback)
+            local box = Instance.new("TextBox", page)
+            box.Size = UDim2.new(1, -4, 0, SZ.InputH)
+            box.BackgroundColor3 = Color3.fromRGB(22, 21, 35)
+            box.TextColor3 = Color3.new(1, 1, 1)
+            box.PlaceholderText = placeholderText or ""
+            box.PlaceholderColor3 = Color3.fromRGB(145, 140, 170)
+            box.Text = defaultText or ""
+            box.Font = Enum.Font.GothamBold
+            box.TextSize = SZ.LabelFont
+            box.ClearTextOnFocus = false
+            box.ZIndex = 13
+            Instance.new("UICorner", box).CornerRadius = UDim.new(0, 7)
+            box.FocusLost:Connect(function()
+                if callback then callback(box.Text) end
+            end)
+            return box
+        end
+
+        function tabApi:AddLogBox(height)
+            local boxFrame = Instance.new("ScrollingFrame", page)
+            boxFrame.Size = UDim2.new(1, -4, 0, height or 96)
+            boxFrame.BackgroundColor3 = Color3.fromRGB(18, 17, 29)
+            boxFrame.BorderSizePixel = 0
+            boxFrame.ScrollBarThickness = 3
+            boxFrame.CanvasSize = UDim2.fromOffset(0, height or 96)
+            boxFrame.ZIndex = 13
+            Instance.new("UICorner", boxFrame).CornerRadius = UDim.new(0, 7)
+            local logLbl = Instance.new("TextLabel", boxFrame)
+            logLbl.Size = UDim2.new(1, -8, 0, 20)
+            logLbl.Position = UDim2.fromOffset(4, 4)
+            logLbl.BackgroundTransparency = 1
+            logLbl.TextXAlignment = Enum.TextXAlignment.Left
+            logLbl.TextYAlignment = Enum.TextYAlignment.Top
+            logLbl.TextWrapped = true
+            logLbl.TextColor3 = Color3.fromRGB(210, 205, 235)
+            logLbl.Font = Enum.Font.Code
+            logLbl.TextSize = 10
+            logLbl.Text = ""
+            logLbl.ZIndex = 14
+            local lines = {}
+            local function PushLog(msg)
+                table.insert(lines, tostring(msg))
+                if #lines > 35 then table.remove(lines, 1) end
+                local full = table.concat(lines, "\n")
+                logLbl.Text = full
+                local boundsY = math.max(height or 96, logLbl.TextBounds.Y + 12)
+                logLbl.Size = UDim2.new(1, -8, 0, boundsY)
+                boxFrame.CanvasSize = UDim2.fromOffset(0, boundsY)
+                boxFrame.CanvasPosition = Vector2.new(0, math.max(0, boxFrame.CanvasSize.Y.Offset - boxFrame.AbsoluteSize.Y))
+            end
+            return PushLog
+        end
+
+        return tabApi
+    end
+
+    function api:Destroy()
+        for _, fn in ipairs(destroyHooks) do pcall(fn) end
+        for _, c in ipairs(cleanup) do if c then c:Disconnect() end end
+        cleanup = {}
+        screenGui:Destroy()
+    end
+
+    return api
 end
 
 return HubLib
