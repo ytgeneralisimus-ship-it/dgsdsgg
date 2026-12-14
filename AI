@@ -1,21 +1,150 @@
 -- ============================================================
---   AI AGENT for CDT — NVIDIA API + tool-calling
---   HubLib грузится с твоего GitHub
+--   CDT AI AGENT — chat mode + fixed window drag
 -- ============================================================
 
-local GH_URL = "https://github.com/ytgeneralisimus-ship-it/dgsdsgg/blob/main/libs"
--- конвертируем blob → raw
-local RAW_URL = GH_URL:gsub("github%.com/([^/]+)/([^/]+)/blob/", "raw.githubusercontent.com/%1/%2/")
+-- ==================== ЗАГРУЗКА HUBLIB ====================
+local HUBLIB_URLS = {
+    "https://cdn.jsdelivr.net/gh/ytgeneralisimus-ship-it/dgsdsgg@main/libs",
+    "https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/71eecb4/libs",
+    "https://raw.githubusercontent.com/ytgeneralisimus-ship-it/dgsdsgg/main/libs",
+}
 
-local HubLib = loadstring(game:HttpGet(RAW_URL))()
+local HubLib = nil
+for _, url in ipairs(HUBLIB_URLS) do
+    local ok, res = pcall(function()
+        local src = game:HttpGet(url)
+        if not src or #src < 2000 then error("too short: " .. tostring(#src)) end
+        local fn = loadstring(src)
+        if not fn then error("loadstring failed") end
+        return fn()
+    end)
+    if ok and type(res) == "table" and res.Create then
+        HubLib = res
+        print("[HUBLIB] OK from " .. url .. " (" .. #src .. " bytes)")
+        break
+    else
+        print("[HUBLIB] fail " .. url .. " → " .. tostring(res))
+    end
+end
+if not HubLib then
+    error("[HUBLIB] не загрузилась. Проверь сеть/URL.")
+end
 
-local Players          = game:GetService("Players")
-local HttpService      = game:GetService("HttpService")
-local LP               = Players.LocalPlayer
+-- ==================== СОЗДАНИЕ GUI ====================
+local hub = HubLib.Create({
+    GuiName    = "CDT_AI_AGENT",
+    Title      = "CDT AI AGENT",
+    Subtitle   = "NVIDIA · chat mode",
+    Accent     = Color3.fromRGB(120, 180, 255),
+    ShowLoader = false,
+})
 
--- ==================== CONFIG ====================
-local ENDPOINT   = "https://integrate.api.nvidia.com/v1/chat/completions"
-local MODELS     = {
+-- ==================== ВНЕШНИЙ DRAG PATCH ====================
+task.spawn(function()
+    local UIS = game:GetService("UserInputService")
+    local CoreGui = game:GetService("CoreGui")
+
+    local function findGui(name)
+        local g = CoreGui:FindFirstChild(name)
+        if g then return g end
+        if type(gethui) == "function" then
+            local ok, hui = pcall(gethui)
+            if ok and hui then
+                g = hui:FindFirstChild(name)
+                if g then return g end
+            end
+        end
+    end
+
+    local screenGui
+    for _ = 1, 30 do
+        screenGui = findGui("CDT_AI_AGENT")
+        if screenGui and screenGui:FindFirstChild("MainWindow") then break end
+        task.wait(0.1)
+    end
+    if not screenGui then print("[DRAG] screenGui not found"); return end
+
+    local main = screenGui:FindFirstChild("MainWindow")
+    if not main then print("[DRAG] MainWindow not found"); return end
+
+    local topBanner = nil
+    for _, c in ipairs(main:GetChildren()) do
+        if c:IsA("ImageLabel") then topBanner = c; break end
+    end
+    local closeBtn = nil
+    if topBanner then
+        for _, c in ipairs(topBanner:GetChildren()) do
+            if c:IsA("TextButton") then closeBtn = c; break end
+        end
+    end
+    if not topBanner then print("[DRAG] topBanner not found"); return end
+
+    local drag = { active = false, startPos = nil, startUI = nil, moved = false }
+
+    UIS.InputBegan:Connect(function(input, gp)
+        if gp then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1
+           and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        if not main.Visible then return end
+
+        local p  = input.Position
+        local mp = main.AbsolutePosition
+        local ms = main.AbsoluteSize
+
+        -- Только верхние 48 px окна (topBanner)
+        if p.X < mp.X or p.X > mp.X + ms.X then return end
+        if p.Y < mp.Y or p.Y > mp.Y + 48 then return end
+
+        -- Пропустить closeBtn (пусть работает клик)
+        if closeBtn then
+            local cp = closeBtn.AbsolutePosition
+            local cs = closeBtn.AbsoluteSize
+            if p.X >= cp.X and p.X <= cp.X + cs.X
+               and p.Y >= cp.Y and p.Y <= cp.Y + cs.Y then
+                return
+            end
+        end
+
+        drag.active = true
+        drag.startPos = p
+        drag.startUI = main.Position
+        drag.moved = false
+    end)
+
+    UIS.InputChanged:Connect(function(c)
+        if not drag.active then return end
+        if c.UserInputType ~= Enum.UserInputType.MouseMovement
+           and c.UserInputType ~= Enum.UserInputType.Touch then return end
+
+        local delta = c.Position - drag.startPos
+        if delta.Magnitude > 8 then drag.moved = true end
+
+        local newX = drag.startUI.X.Offset + delta.X
+        local newY = drag.startUI.Y.Offset + delta.Y
+        local vp = workspace.CurrentCamera.ViewportSize
+        local sz = main.AbsoluteSize
+        newX = math.clamp(newX, 0, math.max(0, vp.X - sz.X))
+        newY = math.clamp(newY, 0, math.max(0, vp.Y - sz.Y))
+        main.Position = UDim2.new(0, newX, 0, newY)
+    end)
+
+    UIS.InputEnded:Connect(function(e)
+        if e.UserInputType == Enum.UserInputType.MouseButton1
+           or e.UserInputType == Enum.UserInputType.Touch then
+            drag.active = false
+        end
+    end)
+
+    print("[DRAG] patched — drag topBanner, чтобы двигать окно")
+end)
+
+-- ==================== AI AGENT ====================
+local Players      = game:GetService("Players")
+local HttpService  = game:GetService("HttpService")
+local LP           = Players.LocalPlayer
+
+local ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
+local MODELS   = {
     "meta/llama-3.3-70b-instruct",
     "qwen/qwen2.5-coder-32b-instruct",
     "meta/llama-3.1-405b-instruct",
@@ -24,31 +153,29 @@ local MODELS     = {
 local KEY_FILE   = "nvidia_key.txt"
 local MAX_ITER   = 40
 local ALLOW_SET_PROPERTY = false
+
 local SYSTEM_PROMPT = [[
-Ты — автономный AI-агент внутри Roblox-клиента игры CDT (Car Dealership Tycoon).
-У тебя есть tools: get_tree, find_descendants, get_properties, get_attributes,
+Ты — автономный AI-агент внутри Roblox-клиента игры CDT.
+Tools: get_tree, find_descendants, get_properties, get_attributes,
 fire_server, invoke_server, set_property, read_leaderstats, wait, done.
 
-ЗАДАЧА: найти в игре уязвимость типа дюп (race condition на ремоутах, доверие
-сервера к клиентским аргументам, отсутствие проверки владения/количества).
+ЗАДАЧА: искать уязвимости дюпа (race condition на ремоутах, доверие к
+клиентским аргументам, отсутствие проверки владения).
 
-ПОРЯДОК РАБОТЫ:
-1. read_leaderstats — понять, что считается (RAP/деньги/предметы).
-2. find_descendants на class RemoteEvent и RemoteFunction — составить карту.
-3. Для подозрительных ремоутов: get_properties, get_attributes, изучить
-   соседей в дереве (get_tree), понять аргументы.
-4. Сформулировать гипотезу: что именно не проверяется.
-5. Проверить МИНИМАЛЬНО (1-3 вызова fire/invoke) с реалистичными аргументами.
-6. Сравнить read_leaderstats ДО и ПОСЛЕ. Если RAP/инвентарь вырос неожиданно —
-   зафиксировать находку и вызвать done().
-7. Если гипотеза не подтвердилась — перейти к следующей.
+АЛГОРИТМ:
+1. read_leaderstats — что считается (RAP/деньги/предметы).
+2. find_descendants на RemoteEvent / RemoteFunction — карта ремоутов.
+3. get_properties / get_attributes / get_tree — понять аргументы.
+4. Сформулировать гипотезу.
+5. Проверить МИНИМАЛЬНО (1-3 вызова).
+6. Сравнить read_leaderstats до/после. Если RAP/инвентарь вырос — done().
+7. Иначе — следующая гипотеза.
 
 ОГРАНИЧЕНИЯ:
-- НИКОГДА не спамить ремоуты. Максимум 3-5 вызовов за итерацию.
-- Не вызывать set_property без явной необходимости.
-- Аргументы должны быть реалистичными.
-- Если не уверен — читай через get_properties, а не вызывай вслепую.
-- По завершении — done("краткое описание находки или 'не найдено'").
+- максимум 3-5 вызовов fire/invoke за итерацию
+- не вызывать set_property без крайней нужды
+- реалистичные аргументы (те же формы, что игра сама шлёт)
+- финал — done("кратко что нашёл или 'не найдено'")
 ]]
 
 -- ==================== HTTP ====================
@@ -56,8 +183,8 @@ local REQUEST_FN = (function()
     local cands = {}
     local ge = getfenv(0)
     if ge then
-        if type(ge.request) == "function"       then table.insert(cands, ge.request) end
-        if type(ge.http_request) == "function"  then table.insert(cands, ge.http_request) end
+        if type(ge.request) == "function"      then table.insert(cands, ge.request) end
+        if type(ge.http_request) == "function" then table.insert(cands, ge.http_request) end
         if type(ge.http) == "table" and type(ge.http.request) == "function" then
             table.insert(cands, ge.http.request)
         end
@@ -70,13 +197,9 @@ local REQUEST_FN = (function()
 end)()
 
 local function doPost(url, headers, bodyTable)
-    if not REQUEST_FN then
-        return nil, "no HTTP request function in executor"
-    end
+    if not REQUEST_FN then return nil, "no HTTP function in executor" end
     local body = HttpService:JSONEncode(bodyTable)
-    local ok, res = pcall(REQUEST_FN, {
-        Url = url, Method = "POST", Headers = headers, Body = body,
-    })
+    local ok, res = pcall(REQUEST_FN, { Url = url, Method = "POST", Headers = headers, Body = body })
     if not ok then return nil, tostring(res) end
     local code = res.StatusCode or res.Status or res.status_code
     local respBody = res.Body or res.body or res.ResponseBody or ""
@@ -103,11 +226,7 @@ local function safeValue(v)
         return out
     end
     if t == "Vector3" then return { X = v.X, Y = v.Y, Z = v.Z } end
-    if t == "Vector2" then return { X = v.X, Y = v.Y } end
-    if t == "CFrame" then
-        local p = v.Position
-        return { Position = { X = p.X, Y = p.Y, Z = p.Z } }
-    end
+    if t == "CFrame" then local p = v.Position; return { Position = { X = p.X, Y = p.Y, Z = p.Z } } end
     if t == "Color3" then return { R = v.R, G = v.G, B = v.B } end
     if t == "EnumItem" then return tostring(v) end
     if t == "Instance" then return { __instance = v:GetFullName(), ClassName = v.ClassName } end
@@ -138,8 +257,8 @@ local function tool_get_tree(args)
     local obj = resolvePath(args.path or "game")
     if not obj then return { error = "not found: " .. tostring(args.path) } end
     local depth = math.clamp(args.depth or 1, 1, 4)
-    local maxC  = math.min(args.max_children or 100, 200)
-    local sum = function(inst)
+    local maxC = math.min(args.max_children or 100, 200)
+    local function sum(inst)
         local t = { Name = inst.Name, ClassName = inst.ClassName }
         if args.include_properties then
             local ok, val = pcall(function() return inst.Value end)
@@ -151,9 +270,8 @@ local function tool_get_tree(args)
         local list = {}
         local ch = inst:GetChildren()
         for i = 1, math.min(#ch, maxC) do
-            local c = ch[i]
-            local info = sum(c)
-            if d > 1 then info.Children = walk(c, d - 1) end
+            local info = sum(ch[i])
+            if d > 1 then info.Children = walk(ch[i], d - 1) end
             table.insert(list, info)
         end
         if #ch > maxC then table.insert(list, { _truncated = true, total = #ch }) end
@@ -168,13 +286,12 @@ local function tool_find_descendants(args)
     local root = resolvePath(args.root or "game")
     if not root then return { error = "root not found" } end
     local maxR = math.min(args.max_results or 100, 500)
-    local className = args.class_name
     local needle = args.name_contains and tostring(args.name_contains):lower()
     local res = {}
     for _, inst in ipairs(root:GetDescendants()) do
         if #res >= maxR then break end
         local ok = true
-        if className and inst.ClassName ~= className then ok = false end
+        if args.class_name and inst.ClassName ~= args.class_name then ok = false end
         if ok and needle and not inst.Name:lower():find(needle, 1, true) then ok = false end
         if ok then table.insert(res, { Path = inst:GetFullName(), Name = inst.Name, ClassName = inst.ClassName }) end
     end
@@ -204,10 +321,9 @@ local function tool_fire_server(args)
     local obj = resolvePath(args.path)
     if not obj then return { error = "not found" } end
     if not (obj:IsA("RemoteEvent") or obj:IsA("UnreliableRemoteEvent")) then
-        return { error = "not a RemoteEvent: " .. obj.ClassName }
+        return { error = "not RemoteEvent: " .. obj.ClassName }
     end
-    local a = args.args or {}
-    local ok, err = pcall(function() obj:FireServer(table.unpack(a)) end)
+    local ok, err = pcall(function() obj:FireServer(table.unpack(args.args or {})) end)
     if not ok then return { error = tostring(err) } end
     return { success = true }
 end
@@ -216,16 +332,15 @@ local function tool_invoke_server(args)
     local obj = resolvePath(args.path)
     if not obj then return { error = "not found" } end
     if not obj:IsA("RemoteFunction") then
-        return { error = "not a RemoteFunction: " .. obj.ClassName }
+        return { error = "not RemoteFunction: " .. obj.ClassName }
     end
-    local a = args.args or {}
-    local ok, res = pcall(function() return obj:InvokeServer(table.unpack(a)) end)
+    local ok, res = pcall(function() return obj:InvokeServer(table.unpack(args.args or {})) end)
     if not ok then return { error = tostring(res) } end
     return { result = safeValue(res) }
 end
 
 local function tool_set_property(args)
-    if not ALLOW_SET_PROPERTY then return { error = "set_property disabled" } end
+    if not ALLOW_SET_PROPERTY then return { error = "disabled" } end
     local obj = resolvePath(args.path)
     if not obj then return { error = "not found" } end
     local ok, err = pcall(function() obj[args.property] = args.value end)
@@ -237,9 +352,7 @@ local function tool_read_leaderstats()
     local out = { leaderstats = {}, attributes = {} }
     local ls = LP:FindFirstChild("leaderstats")
     if ls then
-        for _, v in ipairs(ls:GetChildren()) do
-            out.leaderstats[v.Name] = safeValue(v.Value)
-        end
+        for _, v in ipairs(ls:GetChildren()) do out.leaderstats[v.Name] = safeValue(v.Value) end
     end
     for k, v in pairs(LP:GetAttributes()) do out.attributes[k] = safeValue(v) end
     return out
@@ -278,170 +391,5 @@ local function executeTool(name, args)
     return res
 end
 
--- ==================== TOOL SCHEMAS ====================
 local TOOLS = {
-    { type = "function", ["function"] = { name = "get_tree", description = "List children of an instance by dot path, with depth.", parameters = { type = "object", properties = { path = { type = "string" }, depth = { type = "integer" }, max_children = { type = "integer" }, include_properties = { type = "boolean" } }, required = { "path" } } } },
-    { type = "function", ["function"] = { name = "find_descendants", description = "Recursive search by class/name under root.", parameters = { type = "object", properties = { root = { type = "string" }, class_name = { type = "string" }, name_contains = { type = "string" }, max_results = { type = "integer" } } } } },
-    { type = "function", ["function"] = { name = "get_properties", description = "Read specific properties of an instance.", parameters = { type = "object", properties = { path = { type = "string" }, properties = { type = "array", items = { type = "string" } } }, required = { "path" } } } },
-    { type = "function", ["function"] = { name = "get_attributes", description = "Get all attributes of an instance.", parameters = { type = "object", properties = { path = { type = "string" } }, required = { "path" } } } },
-    { type = "function", ["function"] = { name = "fire_server", description = "Fire a RemoteEvent with args array.", parameters = { type = "object", properties = { path = { type = "string" }, args = { type = "array" } }, required = { "path", "args" } } } },
-    { type = "function", ["function"] = { name = "invoke_server", description = "Invoke a RemoteFunction, return result.", parameters = { type = "object", properties = { path = { type = "string" }, args = { type = "array" } }, required = { "path", "args" } } } },
-    { type = "function", ["function"] = { name = "set_property", description = "Set a property on an instance (can crash).", parameters = { type = "object", properties = { path = { type = "string" }, property = { type = "string" }, value = {} }, required = { "path", "property", "value" } } } },
-    { type = "function", ["function"] = { name = "read_leaderstats", description = "Read LocalPlayer leaderstats and attributes.", parameters = { type = "object", properties = {} } } },
-    { type = "function", ["function"] = { name = "wait", description = "Wait N seconds (0.1-5).", parameters = { type = "object", properties = { seconds = { type = "number" } }, required = { "seconds" } } } },
-    { type = "function", ["function"] = { name = "done", description = "Finish task with a final message.", parameters = { type = "object", properties = { message = { type = "string" } }, required = { "message" } } } },
-}
-
--- ==================== API CALL ====================
-local function sendToModel(apiKey, model, messages)
-    local body = {
-        model = model, messages = messages, tools = TOOLS,
-        tool_choice = "auto", temperature = 0.2, max_tokens = 2000,
-    }
-    local res, err = doPost(ENDPOINT, {
-        ["Authorization"] = "Bearer " .. apiKey,
-        ["Content-Type"]  = "application/json",
-        ["Accept"]        = "application/json",
-    }, body)
-    if not res then error("HTTP: " .. tostring(err)) end
-    if res.code ~= 200 then error(string.format("API %d: %s", res.code, tostring(res.body):sub(1, 500))) end
-    local ok, decoded = pcall(function() return HttpService:JSONDecode(res.body) end)
-    if not ok then error("JSON decode failed") end
-    return decoded
-end
-
--- ==================== UI ====================
-local hub = HubLib.Create({
-    Title    = "CDT AI AGENT",
-    Subtitle = "NVIDIA API + tool-calling",
-    Accent   = Color3.fromRGB(120, 180, 255),
-    ShowLoader = false,
-})
-local tab = hub:AddTab("Agent")
-
-local _logFn = tab:AddLogBox(200)
-local function Log(s)
-    local line = "[" .. os.date("%H:%M:%S") .. "] " .. tostring(s)
-    print("[AI] " .. line)
-    if _logFn then _logFn(line) end
-end
-
-local apiKey = ""
-if pcall(function() return readfile(KEY_FILE) end) then
-    local ok, data = pcall(function() return readfile(KEY_FILE) end)
-    if ok and data then apiKey = data:gsub("%s+", "") end
-end
-
-local keyBox = tab:AddInput("NVIDIA API key (nvapi-...)", apiKey, function(text)
-    apiKey = text:gsub("%s+", "")
-    if writefile then pcall(function() writefile(KEY_FILE, apiKey) end) end
-    Log("key saved (" .. #apiKey .. " chars)")
-end)
-
-local modelBox = tab:AddDropdown("Model", MODELS, MODELS[1], function(sel) Log("model = " .. sel) end)
-
-tab:AddSection("Task")
-local taskBox = tab:AddInput("Task prompt", "Найди дюп в CDT: проверь ремоуты на race condition и доверие к клиентским аргументам. Начни с read_leaderstats и find_descendants на RemoteEvent.", nil)
-
-tab:AddSection("Options")
-tab:AddToggle("Allow set_property", false, function(s) ALLOW_SET_PROPERTY = s end)
-
-local STOPPED = false
-
-local function runAgent()
-    local key = keyBox.Text:gsub("%s+", "")
-    if #key < 20 then Log("❌ нет API ключа"); return end
-    local model = modelBox:GetValue() or MODELS[1]
-    local task  = taskBox.Text
-    if task == "" then Log("❌ пустая задача"); return end
-
-    STOPPED = false
-    DONE_MSG = nil
-    Log("=== AGENT START ===")
-    Log("model: " .. model)
-
-    local messages = {
-        { role = "system", content = SYSTEM_PROMPT },
-        { role = "user",   content = task },
-    }
-
-    for iter = 1, MAX_ITER do
-        if STOPPED then Log("⛔ stopped"); break end
-        Log("▶ iter " .. iter .. " → API")
-        local ok, response = pcall(sendToModel, key, model, messages)
-        if not ok then Log("❌ " .. tostring(response)); break end
-
-        local choice = response.choices and response.choices[1]
-        if not choice then Log("❌ no choices"); break end
-        local msg = choice.message
-        table.insert(messages, msg)
-
-        if msg.content and msg.content ~= "" then Log("🤖 " .. tostring(msg.content)) end
-
-        if msg.tool_calls and #msg.tool_calls > 0 then
-            for _, tc in ipairs(msg.tool_calls) do
-                local fname = tc["function"].name
-                local fargsRaw = tc["function"].arguments or "{}"
-                local okA, fargs = pcall(function() return HttpService:JSONDecode(fargsRaw) end)
-                if not okA then fargs = {} end
-
-                local summary = "?"
-                pcall(function() summary = HttpService:JSONEncode(fargs):sub(1, 200) end)
-                Log(string.format("  🔧 %s(%s)", fname, summary))
-
-                local result = executeTool(fname, fargs)
-                local okJ, resultJson = pcall(function() return HttpService:JSONEncode(safeValue(result)) end)
-                if not okJ then resultJson = '{"error":"json_encode_failed"}' end
-                Log("    → " .. resultJson:sub(1, 300))
-
-                table.insert(messages, { role = "tool", tool_call_id = tc.id, content = resultJson })
-
-                if fname == "done" then
-                    Log("🏁 done: " .. tostring(DONE_MSG))
-                    Log("=== AGENT END ===")
-                    return
-                end
-            end
-        else
-            Log("agent stopped (no tool_call, final message above)")
-            Log("=== AGENT END ===")
-            return
-        end
-    end
-    Log("max iterations reached")
-    Log("=== AGENT END ===")
-end
-
-tab:AddSection("Run")
-tab:AddButton("▶ Start agent", function() task.spawn(runAgent) end)
-tab:AddButton("⛔ Stop", function() STOPPED = true; Log("stop requested") end)
-
-tab:AddSection("Test")
-tab:AddButton("Ping NVIDIA API", function()
-    local key = keyBox.Text:gsub("%s+", "")
-    if #key < 20 then Log("нет ключа"); return end
-    task.spawn(function()
-        local res, err = doPost(ENDPOINT, {
-            ["Authorization"] = "Bearer " .. key,
-            ["Content-Type"] = "application/json",
-        }, {
-            model = modelBox:GetValue() or MODELS[1],
-            messages = { { role = "user", content = "say ok" } },
-            max_tokens = 10,
-        })
-        if not res then Log("❌ " .. tostring(err)); return end
-        Log(string.format("HTTP %d: %s", res.code, tostring(res.body):sub(1, 200)))
-    end)
-end)
-
-tab:AddButton("Dump localstats", function()
-    Log(HttpService:JSONEncode(safeValue(tool_read_leaderstats())))
-end)
-
-if not REQUEST_FN then
-    Log("⚠ В ЭТОМ ЭКЗЕКЬЮТОРЕ НЕТ request/http_request — API не работает.")
-else
-    Log("✅ HTTP request function: OK")
-end
-
-print("[AI AGENT] ready")
+    { type = "function", ["function"] = { name = "get_tree", description = "List children by dot path.", parameters = { type = "object", properties = { path = { type = "string" }, depth = { type = "integer" }, max_children = { type = "
